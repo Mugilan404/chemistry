@@ -82,8 +82,6 @@ let qStatus = {}; // not_visited | seen | answered | review
 let timeLeft = 0;
 let timerInterval = null;
 
-let batchName = "";
-let testName = "";
 
 /* ================= ELEMENTS ================= */
 const instructionPage = document.getElementById("instructionPage");
@@ -109,9 +107,6 @@ async function loadTest() {
   }
 
   questions = data.questions || [];
-  batchName = data.batch_name;
-  testName = data.test_name;
-
   document.getElementById("instTotalQ").innerText = questions.length;
   document.getElementById("instTime").innerText = data.test_time;
 
@@ -136,7 +131,15 @@ startBtn.addEventListener("click", () => {
 
 /* ================= IMAGE PATH ================= */
 function imagePath(file) {
-  return `/uploads/questions/${batchName}/${testName}/${file}`;
+  return `/api/questions/assets/${testId}/${encodeURIComponent(file)}`;
+}
+
+async function loadProtectedImage(image, filename) {
+  const response = await fetch(imagePath(filename), {
+    headers: { Authorization: "Bearer " + token }
+  });
+  if (!response.ok) throw new Error("Unable to load question image");
+  image.src = URL.createObjectURL(await response.blob());
 }
 
 /* ================= LOAD QUESTION ================= */
@@ -152,8 +155,10 @@ function loadQuestion(i) {
   questionText.innerText = `Q${i + 1}. ${q.question_text || ""}`;
 
   if (q.question_image) {
-    questionImage.src = imagePath(q.question_image);
     questionImage.classList.remove("hidden");
+    loadProtectedImage(questionImage, q.question_image).catch(() => {
+      questionImage.classList.add("hidden");
+    });
   } else {
     questionImage.classList.add("hidden");
   }
@@ -167,16 +172,23 @@ function loadQuestion(i) {
 
     const label = document.createElement("label");
     label.className = "option";
-    label.innerHTML = `
-      <input type="radio" name="q_${q.question_id}" value="${k.toUpperCase()}"
-        ${answers[q.question_id] === k.toUpperCase() ? "checked" : ""}>
-      <span>${text || ""}</span>
-      ${img ? `<img src="${imagePath(img)}" class="option-img">` : ""}
-    `;
-
-    label.querySelector("input").onchange = () => {
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = `q_${q.question_id}`;
+    input.value = k.toUpperCase();
+    input.checked = answers[q.question_id] === k.toUpperCase();
+    input.onchange = () => {
       answers[q.question_id] = k.toUpperCase();
     };
+    const textSpan = document.createElement("span");
+    textSpan.textContent = text || "";
+    label.append(input, textSpan);
+    if (img) {
+      const optionImage = document.createElement("img");
+      optionImage.className = "option-img";
+      loadProtectedImage(optionImage, img).catch(() => optionImage.remove());
+      label.appendChild(optionImage);
+    }
 
     optionsDiv.appendChild(label);
   });

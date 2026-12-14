@@ -52,8 +52,11 @@
 const params = new URLSearchParams(window.location.search);
 const batchId = params.get("batch_id");
 const container = document.getElementById("materials-list");
+const token = localStorage.getItem("token");
 
-if (!batchId) {
+if (!token) {
+  window.location.href = "student-login.html";
+} else if (!batchId) {
   container.innerHTML = "<p>❌ Invalid batch selected.</p>";
 } else {
   loadMaterials();
@@ -61,7 +64,9 @@ if (!batchId) {
 
 async function loadMaterials() {
   try {
-    const res = await fetch(`/api/materials/batch/${batchId}`);
+    const res = await fetch(`/api/materials/batch/${batchId}`, {
+      headers: { Authorization: "Bearer " + token }
+    });
     const data = await res.json();
 
     container.innerHTML = "";
@@ -76,17 +81,19 @@ async function loadMaterials() {
       const card = document.createElement("div");
       card.className = "material-card";
 
-      card.innerHTML = `
-        <h3>${mat.material_name}</h3>
-        <span class="category">${mat.material_category}</span>
-        <p class="date">
-          Uploaded on ${new Date(mat.created_at).toLocaleDateString()}
-        </p>
-        <a href="materials_view.html?material_id=${mat.material_id}"
-           class="btn">
-          📄 View Material
-        </a>
-      `;
+      const heading = document.createElement("h3");
+      heading.textContent = mat.material_name;
+      const category = document.createElement("span");
+      category.className = "category";
+      category.textContent = mat.material_category;
+      const date = document.createElement("p");
+      date.className = "date";
+      date.textContent = `Uploaded on ${new Date(mat.created_at).toLocaleDateString()}`;
+      const link = document.createElement("a");
+      link.href = `materials_view.html?material_id=${encodeURIComponent(mat.material_id)}`;
+      link.className = "btn";
+      link.textContent = "📄 View Material";
+      card.append(heading, category, date, link);
 
       container.appendChild(card);
     });

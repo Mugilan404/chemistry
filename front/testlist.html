@@ -119,20 +119,19 @@ async function loadTests() {
         ? `test_ui.html?test_id=${test.test_id}`
         : `enroll.html?batch_id=${batchId}`;
 
-      card.innerHTML = `
-        <h3>${test.test_name}</h3>
-        <span class="category">${test.test_category}</span>
-
-        <p class="date">
-          ⏱ Duration: ${test.test_time} mins<br>
-          🧮 Questions: ${test.total_questions}<br>
-          📅 ${new Date(test.created_at).toLocaleDateString()}
-        </p>
-
-        <a href="${btnLink}" class="btn ${hasAccess ? '' : 'locked'}">
-          ${btnText}
-        </a>
-      `;
+      const heading = document.createElement("h3");
+      heading.textContent = test.test_name;
+      const category = document.createElement("span");
+      category.className = "category";
+      category.textContent = test.test_category;
+      const details = document.createElement("p");
+      details.className = "date";
+      details.textContent = `⏱ Duration: ${test.test_time} mins | 🧮 Questions: ${test.total_questions} | 📅 ${new Date(test.created_at).toLocaleDateString()}`;
+      const link = document.createElement("a");
+      link.href = btnLink;
+      link.className = `btn ${hasAccess ? "" : "locked"}`;
+      link.textContent = btnText;
+      card.append(heading, category, details, link);
 
       container.appendChild(card);
     });

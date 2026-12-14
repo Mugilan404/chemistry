@@ -91,7 +91,7 @@ function toggleMenu() {
 /* ===== Load Batches ===== */
 async function loadBatches() {
   try {
-    const res = await fetch("/api/batch/classes", {
+    const res = await fetch("/api/batch", {
       headers: {
         Authorization: "Bearer " + localStorage.getItem("token")
       }
@@ -102,7 +102,7 @@ async function loadBatches() {
 
     select.innerHTML = `<option value="">-- Select Batch --</option>`;
 
-    data.batches.forEach(batch => {
+    data.filter(batch => batch.batch_for === "Classes").forEach(batch => {
       const option = document.createElement("option");
       option.value = batch.batch_id;
       option.textContent = batch.batch_name;

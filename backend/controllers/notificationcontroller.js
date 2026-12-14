@@ -1,4 +1,21 @@
-const db = require("../config/db"); // adjust path if needed
+const db = require("../config/db");
+const fs = require("fs");
+const path = require("path");
+
+function isValidPopupImage(buffer, extension) {
+  if (extension === ".png") {
+    return buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  }
+  if (extension === ".jpg" || extension === ".jpeg") {
+    return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (extension === ".webp") {
+    return buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+      buffer.subarray(8, 12).toString("ascii") === "WEBP";
+  }
+  return false;
+}
 
 exports.createNotification = async (req, res) => {
   try {
@@ -145,15 +162,22 @@ exports.createPopup = async (req, res) => {
       });
     }
 
+    const imageBuffer = await fs.promises.readFile(req.file.path);
+    if (!isValidPopupImage(imageBuffer, path.extname(req.file.filename).toLowerCase())) {
+      await fs.promises.unlink(req.file.path);
+      return res.status(400).json({ success: false, message: "Uploaded file is not a valid image" });
+    }
+
     const imgPath = `/uploads/popups/${req.file.filename}`;
     console.log("Popup image path:", imgPath);
 
     // Ensure the popup table exists
     await db.execute(`
       CREATE TABLE IF NOT EXISTS popup (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        popup_id INT AUTO_INCREMENT PRIMARY KEY,
         img_path VARCHAR(255) NOT NULL,
         redirect_url VARCHAR(255),
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
@@ -196,16 +220,17 @@ exports.getPopup = async (req, res) => {
     // Ensure the popup table exists
     await db.execute(`
       CREATE TABLE IF NOT EXISTS popup (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        popup_id INT AUTO_INCREMENT PRIMARY KEY,
         img_path VARCHAR(255) NOT NULL,
         redirect_url VARCHAR(255),
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
 
     // Fetch the latest popup
     const [rows] = await db.execute(
-      "SELECT img_path, redirect_url FROM popup ORDER BY popup_id DESC LIMIT 1"
+      "SELECT img_path, redirect_url FROM popup WHERE is_active = 1 ORDER BY popup_id DESC LIMIT 1"
     );
     console.log("Fetched popup data:", rows);
     if (rows.length === 0) {

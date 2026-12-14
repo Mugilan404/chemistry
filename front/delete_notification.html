@@ -72,7 +72,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     const select = document.getElementById("notificationSelect");
 
     try {
-        const res = await fetch("/api/notifications");
+        const res = await fetch("/api/notifications", {
+            headers: { Authorization: "Bearer " + localStorage.getItem("token") }
+        });
         const data = await res.json();
 
         if (!data.success || !data.notifications.length) {
@@ -118,7 +120,8 @@ document.getElementById("deleteNotificationForm").addEventListener("submit", asy
 
     try {
         const res = await fetch(`/api/notifications/${encodeURIComponent(selectedNotificationId)}`, {
-            method: "DELETE"
+            method: "DELETE",
+            headers: { Authorization: "Bearer " + localStorage.getItem("token") }
         });
 
         const data = await res.json();

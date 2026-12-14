@@ -1,18 +1,35 @@
 const db = require("../config/db");
+const { hasBatchAccess } = require("../helpers/batchaccess");
+
+function validDate(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) &&
+    new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+}
 
 exports.createClass = async (req, res) => {
   try {
-    const { batch_id, topic, class_date, class_time, joinclass } = req.body;
+    const { batch_id, topic, class_date, class_time, joinclass } = req.body || {};
 
     // Validate required fields
-    if (!batch_id || !topic || !class_date || !class_time || !joinclass) {
-      return res.status(400).json({ 
-        success: false, 
-        message: "All fields are required" 
+    if (
+      !/^\d+$/.test(String(batch_id || "")) ||
+      typeof topic !== "string" || !topic.trim() || topic.length > 255 ||
+      typeof class_date !== "string" || !validDate(class_date) ||
+      typeof class_time !== "string" || !class_time.trim() || class_time.length > 50 ||
+      typeof joinclass !== "string" || !/^https:\/\/\S+$/i.test(joinclass) || joinclass.length > 500
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid class details"
       });
     }
 
-    console.log("Received class data:", req.body);
+    const [batches] = await db.execute(
+      "SELECT batch_id FROM batch WHERE batch_id = ? AND batch_for = 'Classes'",
+      [batch_id]
+    );
+    if (!batches.length) return res.status(404).json({ success: false, message: "Class batch not found" });
 
     // Execute the INSERT query
     const [result] = await db.execute(
@@ -40,12 +57,14 @@ exports.createClass = async (req, res) => {
 exports.getClassById = async (req, res) => {
   try {
     const { batchId } = req.params;
-    console.log("Fetching class with batch ID:", batchId);
-    if (!batchId) {
+    if (!/^\d+$/.test(batchId)) {
       return res.status(400).json({
         success: false,
-        message: "Class ID is required"
+        message: "Invalid batch ID"
       });
+    }
+    if (!(await hasBatchAccess(req.user, batchId))) {
+      return res.status(403).json({ success: false, message: "Successful batch access is required" });
     }
 
     // Fetch class from DB
@@ -55,7 +74,6 @@ exports.getClassById = async (req, res) => {
        WHERE batch_id = ?`,
       [batchId]
     );
-    console.log("Fetched class data:", rows);
     if (rows.length === 0) {
       return res.status(404).json({
         success: false,
@@ -65,7 +83,8 @@ exports.getClassById = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      class: rows[0]
+      class: rows[0],
+      classes: rows
     });
 
   } catch (error) {
@@ -79,7 +98,9 @@ exports.getClassById = async (req, res) => {
 exports.deleteClass = async (req, res) => {
   try {
     const classId = req.params.id;
-    console.log("Deleting class with ID:", classId);
+    if (!/^\d+$/.test(classId)) {
+      return res.status(400).json({ success: false, message: "Invalid class ID" });
+    }
     const [result] = await db.execute(
       "DELETE FROM classes WHERE class_id = ?",
       [classId]

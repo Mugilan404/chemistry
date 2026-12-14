@@ -1,19 +1,41 @@
 const db = require("../config/db");
 
+function validDate(value) {
+  if (!value) return true;
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) &&
+    new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+}
+
 /* ================= CREATE BATCH ================= */
 exports.createBatch = async (req, res) => {
   try {
-    const { batch_name, batch_for, batch_price, start_date, end_date } = req.body;
+    const {
+      batch_name, batch_for, batch_price, start_date, end_date,
+      course, is_free, status, batch_expiry
+    } = req.body || {};
 
-    if (!batch_name || !batch_for || batch_price === undefined) {
-      return res.status(400).json({ message: "All fields are required" });
+    if (
+      typeof batch_name !== "string" || !batch_name.trim() || batch_name.length > 150 ||
+      !["Materials", "Tests", "Classes"].includes(batch_for) ||
+      !["number", "string"].includes(typeof batch_price) || String(batch_price).trim() === "" ||
+      !Number.isInteger(Number(batch_price)) || Number(batch_price) < 0 ||
+      (course !== undefined && (typeof course !== "string" || course.length > 150)) ||
+      (is_free !== undefined && ![true, false, 0, 1, "0", "1"].includes(is_free)) ||
+      (status !== undefined && !["draft", "published"].includes(status)) ||
+      !validDate(start_date) || !validDate(end_date) || !validDate(batch_expiry)
+    ) {
+      return res.status(400).json({ success: false, message: "Invalid batch details" });
     }
-console.log(start_date, end_date);
+
     const [result] = await db.execute(
       `INSERT INTO batch 
-       (batch_name, batch_for, batch_price, start_date, end_date)
-       VALUES (?, ?, ?, ?, ?)`,
-      [batch_name, batch_for, batch_price, start_date , end_date]
+       (batch_name, batch_for, batch_price, start_date, end_date, course, is_free, status, batch_expiry)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        batch_name.trim(), batch_for, Number(batch_price), start_date || null, end_date || null,
+        course?.trim() || null, is_free ? 1 : 0, status || "draft", batch_expiry || null
+      ]
     );
 
     res.status(201).json({
@@ -24,15 +46,20 @@ console.log(start_date, end_date);
 
   } catch (error) {
     console.error("Create Batch Error:", error);
-    res.status(500).json({ success: false });
+    res.status(500).json({ success: false, message: "Batch creation failed" });
   }
 };
 
 /* ================= ALL BATCHES ================= */
 exports.getBatches = async (req, res) => {
   try {
+    const isAdmin = req.user?.role === "admin";
     const [rows] = await db.execute(
-      "SELECT * FROM batch ORDER BY created_at DESC"
+      `SELECT batch_id, batch_name, batch_for, start_date, end_date, batch_price,
+              course, is_free, status, batch_expiry, created_at
+       FROM batch
+       ${isAdmin ? "" : "WHERE status = 'published'"}
+       ORDER BY created_at DESC`
     );
     res.json(rows);
   } catch (err) {
@@ -44,8 +71,11 @@ exports.getBatches = async (req, res) => {
 exports.getMaterialBatches = async (req, res) => {
   try {
     const [rows] = await db.execute(`
-      SELECT * FROM batch
-      WHERE batch_for ='Materials'
+      SELECT batch_id, batch_name, batch_for, batch_price, course, is_free,
+             start_date, end_date, batch_expiry, created_at
+      FROM batch
+      WHERE batch_for = 'Materials' AND status = 'published'
+        AND (batch_expiry IS NULL OR batch_expiry >= CURRENT_DATE)
       ORDER BY created_at DESC
     `);
 
@@ -59,8 +89,11 @@ exports.getMaterialBatches = async (req, res) => {
 exports.getTestBatches = async (req, res) => {
   try {
     const [rows] = await db.execute(`
-      SELECT * FROM batch
-      WHERE batch_for='Tests'
+      SELECT batch_id, batch_name, batch_for, batch_price, course, is_free,
+             start_date, end_date, batch_expiry, created_at
+      FROM batch
+      WHERE batch_for = 'Tests' AND status = 'published'
+        AND (batch_expiry IS NULL OR batch_expiry >= CURRENT_DATE)
       ORDER BY created_at DESC
     `);
 
@@ -73,8 +106,11 @@ exports.getTestBatches = async (req, res) => {
 exports.getClassBatches = async (req, res) => {
   try {
     const [rows] = await db.execute(`
-      SELECT * FROM batch
-      WHERE batch_for ='Classes'
+      SELECT batch_id, batch_name, batch_for, batch_price, course, is_free,
+             start_date, end_date, batch_expiry, created_at
+      FROM batch
+      WHERE batch_for = 'Classes' AND status = 'published'
+        AND (batch_expiry IS NULL OR batch_expiry >= CURRENT_DATE)
       ORDER BY created_at DESC
     `);
 
@@ -93,11 +129,15 @@ exports.getMyBatches = async (req, res) => {
         b.batch_id,
         b.batch_name,
         b.batch_for,
-        b.batch_price
+        b.batch_price,
+        b.course,
+        b.batch_expiry
       FROM access a
       JOIN batch b ON a.batch_id = b.batch_id
       WHERE a.user_id = ?
         AND a.payment_status = 'SUCCESS'
+        AND b.status = 'published'
+        AND (b.batch_expiry IS NULL OR b.batch_expiry >= CURRENT_DATE)
       ORDER BY a.created_at DESC
     `, [user_id]);
 
@@ -164,57 +204,50 @@ console.log("Batches fetched:", batches);
   }
 };
 exports.RevokeAccess = async (req, res) => {
+  let connection;
   try {
     const { email, batch_id } = req.body;
-    console.log("Revoke access request for email:", email, "batch ID:", batch_id);
-    if (!email || !batch_id) {
-      return res.status(400).json({
-        success: false,
-        message: "Email and batch_id are required"
-      });
+    if (
+      typeof email !== "string" ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      !/^\d+$/.test(String(batch_id || ""))
+    ) {
+      return res.status(400).json({ success: false, message: "A valid email and batch ID are required" });
     }
-    console.log("Revoking access for email:", email, "and batch ID:", batch_id);
-    /* 1️⃣ Get user_id from email */
-    const [users] = await db.execute(
-      "SELECT user_id, name as user_name FROM users WHERE email = ?",
+
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+    const [users] = await connection.execute(
+      "SELECT user_id FROM users WHERE email = ? FOR UPDATE",
       [email]
     );
-
     if (!users.length) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found"
-      });
+      await connection.rollback();
+      return res.status(404).json({ success: false, message: "User not found" });
     }
 
     const user_id = users[0].user_id;
-    const user_name = users[0].user_name;
-    console.log("Resolved user name:", user_name);
-    console.log("Resolved user ID:", user_id);
-    /* 2️⃣ Delete access */
-    const [result] = await db.execute(
+    const [result] = await connection.execute(
       "DELETE FROM access WHERE user_id = ? AND batch_id = ?",
-      [user_id , batch_id]
+      [user_id, batch_id]
     );
-    console.log("Delete result:", result);
     if (result.affectedRows === 0) {
-      return res.json({
-        success: false,
-        message: "No access found for this batch"
-      });
+      await connection.rollback();
+      return res.status(404).json({ success: false, message: "No access found for this batch" });
     }
 
-    res.json({
-      success: true,
-      message: "✅ Batch access revoked successfully"
-    });
-    
+    await connection.execute(
+      "UPDATE enroll SET enroll_status = 'enrolled' WHERE user_id = ? AND batch_id = ? AND enroll_status = 'granted access'",
+      [user_id, batch_id]
+    );
+    await connection.commit();
+    return res.json({ success: true, message: "Batch access revoked successfully" });
 
   } catch (error) {
     console.error("Revoke access error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Server error"
-    });
+    if (connection) await connection.rollback();
+    return res.status(500).json({ success: false, message: "Server error" });
+  } finally {
+    if (connection) connection.release();
   }
 };

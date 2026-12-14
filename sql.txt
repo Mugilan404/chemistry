@@ -1,10 +1,15 @@
 const mysql = require("mysql2/promise");
+require("dotenv").config();
 
 async function setupDatabase() {
+  if (!process.env.DB_HOST || !process.env.DB_USER || !process.env.DB_NAME) {
+    throw new Error("DB_HOST, DB_USER, and DB_NAME must be configured");
+  }
   const connection = await mysql.createConnection({
-    host: "localhost",
-    user: "root",
-    password: "",        // 🔴 change if needed
+    host: process.env.DB_HOST,
+    user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD,
+    charset: "utf8mb4",
     multipleStatements: true
   });
 
@@ -12,7 +17,8 @@ async function setupDatabase() {
     console.log("Connected to MySQL");
 
     const sql = `
-    CREATE DATABASE IF NOT EXISTS ECA;
+    CREATE DATABASE IF NOT EXISTS ECA
+      CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     USE ECA;
 
     /* ================= USERS ================= */
@@ -31,10 +37,14 @@ async function setupDatabase() {
     CREATE TABLE IF NOT EXISTS batch (
       batch_id INT AUTO_INCREMENT PRIMARY KEY,
       batch_name VARCHAR(150) NOT NULL,
-      batch_for ENUM('Materials','Tests') DEFAULT 'Tests',
+      batch_for ENUM('Materials','Tests','Classes') DEFAULT 'Tests',
       start_date DATE,
       end_date DATE,
       batch_price INT,
+      course VARCHAR(150),
+      is_free TINYINT(1) NOT NULL DEFAULT 0,
+      status ENUM('draft','published') NOT NULL DEFAULT 'draft',
+      batch_expiry DATE,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -72,28 +82,23 @@ async function setupDatabase() {
       question_type ENUM('text','image') NOT NULL,
       question_text TEXT,
       question_image VARCHAR(255),
-
-      option_a_type ENUM('text','image') NOT NULL,
-      option_a_text TEXT,
-      option_a_image VARCHAR(255),
-
-      option_b_type ENUM('text','image') NOT NULL,
-      option_b_text TEXT,
-      option_b_image VARCHAR(255),
-
-      option_c_type ENUM('text','image') NOT NULL,
-      option_c_text TEXT,
-      option_c_image VARCHAR(255),
-
-      option_d_type ENUM('text','image') NOT NULL,
-      option_d_text TEXT,
-      option_d_image VARCHAR(255),
-
       correct_answer ENUM('A','B','C','D') NOT NULL,
       reference_text TEXT,
       reference_video_url VARCHAR(255),
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (test_id) REFERENCES Tests(test_id)
+    );
+
+    /* ================= OPTIONS ================= */
+    CREATE TABLE IF NOT EXISTS options (
+      option_id INT AUTO_INCREMENT PRIMARY KEY,
+      question_id INT NOT NULL,
+      option_label ENUM('A','B','C','D') NOT NULL,
+      option_type ENUM('text','image') NOT NULL DEFAULT 'text',
+      option_text TEXT,
+      option_image VARCHAR(255),
+      UNIQUE KEY unique_question_option (question_id, option_label),
+      FOREIGN KEY (question_id) REFERENCES Questions(question_id) ON DELETE CASCADE
     );
 
     /* ================= ACCESS ================= */
@@ -105,6 +110,21 @@ async function setupDatabase() {
       paid_through ENUM('UPI','CARD','NET_BANKING','CASH','FREE') DEFAULT 'UPI',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       UNIQUE KEY unique_user_batch (user_id, batch_id),
+      FOREIGN KEY (user_id) REFERENCES users(user_id),
+      FOREIGN KEY (batch_id) REFERENCES batch(batch_id)
+    );
+
+    /* ================= ENROLLMENTS ================= */
+    CREATE TABLE IF NOT EXISTS enroll (
+      enroll_id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      batch_id INT NOT NULL,
+      email VARCHAR(200) NOT NULL,
+      mobile VARCHAR(10) NOT NULL,
+      payment_image VARCHAR(255) NOT NULL,
+      enroll_status ENUM('enrolled','granted access','sent material') DEFAULT 'enrolled',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY unique_user_enrollment (user_id, batch_id),
       FOREIGN KEY (user_id) REFERENCES users(user_id),
       FOREIGN KEY (batch_id) REFERENCES batch(batch_id)
     );
@@ -165,33 +185,21 @@ async function setupDatabase() {
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
 
-CREATE TABLE IF NOT EXISTS popup_notifications (
+CREATE TABLE IF NOT EXISTS popup (
   popup_id INT AUTO_INCREMENT PRIMARY KEY,
   img_path VARCHAR(255) NOT NULL,
-  redirect_url VARCHAR(255) NOT NULL,
+  redirect_url VARCHAR(255),
   is_active TINYINT(1) DEFAULT 1,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
-
-
-    /* ================= ADMIN USER (SAFE INSERT) ================= */
-    INSERT IGNORE INTO users (
-      name, email, contact_no, designation, password_hash, role
-    ) VALUES (
-      'Admin',
-      'admin@eca.com',
-      '9442532471',
-      'Administrator',
-      '$2b$10$vTPk/0z.zK7vsCMPkqSgSeeGqfbOAGZ2qlqkATrYYkbBsbGbESJza',
-      'admin'
-    );
     `;
 
     await connection.query(sql);
     console.log("✅ Database & tables created successfully");
 
   } catch (err) {
-    console.error("❌ DB setup error:", err);
+    console.error("DB setup error:", err.message);
+    process.exitCode = 1;
   } finally {
     await connection.end();
   }

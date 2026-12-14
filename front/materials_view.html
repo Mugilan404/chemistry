@@ -112,6 +112,7 @@ if (!materialId) {
   viewer.innerHTML = "<p>❌ Invalid material</p>";
   throw new Error("Material ID missing");
 }
+if (!token) window.location.href = "student-login.html";
 /* =============================
    AUTH LINK TOGGLE
 ============================= */
@@ -139,29 +140,22 @@ async function checkAccess() {
 
     const data = await res.json();
 
-    if (!data.success) {
+    if (res.status === 403) {
+      messageBox.innerHTML = `
+        <div class="warning">
+          🔒 Successful batch access is required to view this material.<br/>
+          <a href="enroll.html?batch_id=${encodeURIComponent(data.batch_id)}" class="enroll-btn">
+            Enroll to Unlock Full Access
+          </a>
+        </div>`;
+      return;
+    }
+    if (!res.ok || !data.success) {
       viewer.innerHTML = "<p>❌ Unable to load material</p>";
       return;
     }
 
-    const hasFullAccess =
-      data.isLoggedIn === true && data.hasAccess === true;
-
-    const pageLimit = hasFullAccess ? null : 10;
-
-    if (!hasFullAccess) {
-      messageBox.innerHTML = `
-        <div class="warning">
-          🔒 You are viewing a preview (first 10 pages only).<br/>
-          <a href="enroll.html?batch_id=${data.batch_id}"
-             class="enroll-btn">
-            Enroll to Unlock Full Access
-          </a>
-        </div>
-      `;
-    }
-
-    loadPDF(data.pdfPath, pageLimit);
+    await loadPDF(data.pdfPath);
 
   } catch (err) {
     console.error(err);
@@ -172,15 +166,15 @@ async function checkAccess() {
 /* =============================
    LOAD PDF USING PDF.js
 ============================= */
-async function loadPDF(pdfUrl, limitPages = null) {
+async function loadPDF(pdfUrl) {
   pdfjsLib.GlobalWorkerOptions.workerSrc =
     "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 
-  const pdf = await pdfjsLib.getDocument("/" + pdfUrl).promise;
-
-  const totalPages = limitPages
-    ? Math.min(limitPages, pdf.numPages)
-    : pdf.numPages;
+  const pdf = await pdfjsLib.getDocument({
+    url: pdfUrl,
+    httpHeaders: { Authorization: "Bearer " + token }
+  }).promise;
+  const totalPages = pdf.numPages;
 
   for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
     const page = await pdf.getPage(pageNum);

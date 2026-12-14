@@ -112,14 +112,17 @@ function toggleMenu() {
 /* ===== Load Batches ===== */
 document.addEventListener("DOMContentLoaded", async () => {
   const batchSelect = document.getElementById("batch_id");
+    const token = localStorage.getItem("token");
 
   try {
-    const res = await fetch("/api/batch/tests");
+      const res = await fetch("/api/batch", {
+        headers: { Authorization: "Bearer " + token }
+      });
     const data = await res.json();
 
-    batchSelect.innerHTML = '<option value="">-- Select Batch --</option>';
-    data.batches.forEach(batch => {
-      batchSelect.innerHTML += `<option value="${batch.batch_id}">${batch.batch_name}</option>`;
+    batchSelect.replaceChildren(new Option("-- Select Batch --", ""));
+    data.filter(batch => batch.batch_for === "Tests").forEach(batch => {
+      batchSelect.add(new Option(batch.batch_name, batch.batch_id));
     });
   } catch {
     alert("Error loading batches");
@@ -146,10 +149,8 @@ document.getElementById("batch_id").addEventListener("change", async e => {
 
   const data = await res.json();
   console.log(e.target.value, data);
-  testSelect.innerHTML = '<option value="">-- Select Test --</option>';
-  data.tests.forEach(test => {
-    testSelect.innerHTML += `<option value="${test.test_id}">${test.test_name}</option>`;
-  });
+  testSelect.replaceChildren(new Option("-- Select Test --", ""));
+  data.tests.forEach(test => testSelect.add(new Option(test.test_name, test.test_id)));
 
   testSelect.disabled = false;
 });
@@ -162,14 +163,15 @@ document.getElementById("test_id").addEventListener("change", async e => {
 
   if (!e.target.value) return;
 
-  const res = await fetch(`/api/tests/questions/${e.target.value}`);
+  const res = await fetch(`/api/tests/questions/${e.target.value}`, {
+    headers: { Authorization: "Bearer " + localStorage.getItem("token") }
+  });
   const data = await res.json();
 
-  questionSelect.innerHTML = '<option value="">-- Select Question --</option>';
-  data.questions.forEach(q => {
-    questionSelect.innerHTML += `<option value="${q.question_id}"> ${q.question_text}
-    </option>`;
-  });
+  questionSelect.replaceChildren(new Option("-- Select Question --", ""));
+  data.questions.forEach(q => questionSelect.add(
+    new Option(q.question_text || `Question ${q.question_id}`, q.question_id)
+  ));
 
   questionSelect.disabled = false;
 });
@@ -189,7 +191,10 @@ document.getElementById("editTestForm").addEventListener("submit", async e => {
   console.log("Payload:", payload);
   const res = await fetch("/api/tests/edit-question", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + localStorage.getItem("token")
+    },
     body: JSON.stringify(payload)
   });
 console.log("Response:", res);

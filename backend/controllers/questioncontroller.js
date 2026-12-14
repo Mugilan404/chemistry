@@ -1,395 +1,378 @@
 const fs = require("fs");
-const csv = require("csv-parser");
-const db = require("../config/db");
 const path = require("path");
+const db = require("../config/db");
+const { hasBatchAccess } = require("../helpers/batchaccess");
 
-/* =====================================================
-   UPLOAD QUESTIONS CSV + MOVE IMAGES
-===================================================== */
+const optionLabels = ["A", "B", "C", "D"];
+const allowedImageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+
+function safeFolderPart(value) {
+  const safe = value
+    .replace(/\s+/g, "_")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
+  return safe === "." || safe === ".." ? `_${safe.replace(/\./g, "")}` : safe;
+}
+
+function validateImageReference(value) {
+  if (!value) return null;
+  const filename = String(value).trim();
+  if (
+    !filename || /[\\/]/.test(filename) || path.basename(filename) !== filename || filename.length > 255 ||
+    ![".jpg", ".jpeg", ".png", ".gif", ".webp"].includes(path.extname(filename).toLowerCase())
+  ) {
+    throw new Error("Question image fields must contain filenames only");
+  }
+  return filename;
+}
+
+function isValidImage(buffer, mimeType) {
+  if (!allowedImageTypes.has(mimeType)) return false;
+  if (mimeType === "image/png") {
+    return buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  }
+  if (mimeType === "image/jpeg") {
+    return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mimeType === "image/gif") {
+    const signature = buffer.subarray(0, 6).toString("ascii");
+    return signature === "GIF87a" || signature === "GIF89a";
+  }
+  return buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP";
+}
+
+function flattenQuestionRows(rows) {
+  const questions = new Map();
+  for (const row of rows) {
+    let question = questions.get(row.question_id);
+    if (!question) {
+      question = {
+        question_id: row.question_id,
+        question_type: row.question_type,
+        question_text: row.question_text,
+        question_image: row.question_image,
+        reference_text: row.reference_text,
+        reference_video_url: row.reference_video_url
+      };
+      questions.set(row.question_id, question);
+    }
+
+    if (row.option_label) {
+      const key = row.option_label.toLowerCase();
+      question[`option_${key}_type`] = row.option_type;
+      question[`option_${key}_text`] = row.option_text;
+      question[`option_${key}_image`] = row.option_image;
+    }
+  }
+  return [...questions.values()];
+}
+
+async function loadQuestions(testId) {
+  const [rows] = await db.execute(
+    `SELECT q.question_id, q.question_type, q.question_text, q.question_image,
+            q.reference_text, q.reference_video_url,
+            o.option_label, o.option_type, o.option_text, o.option_image
+     FROM questions q
+     LEFT JOIN options o ON o.question_id = q.question_id
+     WHERE q.test_id = ?
+     ORDER BY q.question_id, o.option_label`,
+    [testId]
+  );
+  return flattenQuestionRows(rows);
+}
+
 exports.uploadQuestionsCSV = async (req, res) => {
+  if (!Array.isArray(req.body?.questions) || !/^\d+$/.test(req.params.test_id)) {
+    return res.status(400).json({ success: false, message: "A valid test ID and questions array are required" });
+  }
+
+  const connection = await db.getConnection();
   try {
-    const { test_id } = req.params;
-
-    if (!req.file) {
-      return res.status(400).json({
-        success: false,
-        message: "CSV file is required"
-      });
+    const [tests] = await connection.execute(
+      "SELECT test_id FROM tests WHERE test_id = ?",
+      [req.params.test_id]
+    );
+    if (!tests.length) {
+      return res.status(404).json({ success: false, message: "Test not found" });
     }
 
-    /* 1️⃣ Fetch batch_name & test_name */
-    const [[test]] = await db.query(
-      `SELECT t.test_name, b.batch_name
-       FROM tests t
-       JOIN batch b ON t.batch_id = b.batch_id
-       WHERE t.test_id = ?`,
-      [test_id]
-    );
+    const rows = req.body.questions;
 
-    if (!test) {
-      return res.status(404).json({
-        success: false,
-        message: "Test not found"
-      });
+    if (!rows.length || rows.length > 1000) {
+      return res.status(400).json({ success: false, message: "Questions array must contain between 1 and 1000 questions" });
     }
 
-    const { batch_name, test_name } = test;
-
-    /* ================= PATH SETUP ================= */
-    const CSV_IMAGE_DIR = path.join(__dirname, "../uploads/csv_images");
-
-    const QUESTION_IMAGE_DIR = path.join(
-      __dirname,
-      `../uploads/batches/${batch_name}/${test_name}/images`
-    );
-
-    // Create folder if not exists
-    fs.mkdirSync(QUESTION_IMAGE_DIR, { recursive: true });
-
-    console.log("CSV IMAGE DIR:", CSV_IMAGE_DIR);
-    console.log("DEST IMAGE DIR:", QUESTION_IMAGE_DIR);
-
-    const questions = [];
-
-    /* ================= IMAGE HANDLER ================= */
-    const moveImage = (filename) => {
-      if (!filename) return null;
-
-      filename = filename.toString().trim();
-      if (!filename) return null;
-
-      const srcPath = path.join(CSV_IMAGE_DIR, filename);
-      const destPath = path.join(QUESTION_IMAGE_DIR, filename);
-
-      if (!fs.existsSync(srcPath)) {
-        console.warn("❌ Image not found:", filename);
-        return null;
+    const prepared = rows.map((row) => {
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        throw new Error("Each row needs a valid question_type and correct_answer");
+      }
+      const answer = String(row.correct_answer || "").trim().toUpperCase();
+      const questionType = String(row.question_type || "text").trim().toLowerCase();
+      if (
+        !optionLabels.includes(answer) || !["text", "image"].includes(questionType) ||
+        (row.question_text != null && typeof row.question_text !== "string") ||
+        (row.question_text && row.question_text.length > 10000) ||
+        (row.reference_text != null && typeof row.reference_text !== "string") ||
+        (row.reference_video_url != null && typeof row.reference_video_url !== "string") ||
+        (row.reference_video_url && row.reference_video_url.length > 255)
+      ) {
+        throw new Error("Each row needs a valid question_type and correct_answer");
       }
 
-      fs.copyFileSync(srcPath, destPath);
-
-      console.log("✅ Image moved:", filename);
-
-      // Save relative path in DB
-      return `uploads/batches/${batch_name}/${test_name}/images/${filename}`;
-    };
-
-    /* ================= READ CSV ================= */
-    fs.createReadStream(req.file.path)
-      .pipe(
-        csv({
-          mapHeaders: ({ header }) =>
-            header.replace(/^\uFEFF/, "").trim()
-        })
-      )
-      .on("data", (row) => {
-        questions.push([
-          test_id,
-          row.question_type?.toLowerCase() || "mcq",
-          row.question_text || null,
-          row.question_image || null,
-
-          row.option_a_type?.toLowerCase() || "text",
-          row.option_a_text || null,
-          row.option_a_image || null,
-
-          row.option_b_type?.toLowerCase() || "text",
-          row.option_b_text || null,
-          row.option_b_image || null,
-
-          row.option_c_type?.toLowerCase() || "text",
-          row.option_c_text || null,
-          row.option_c_image || null,
-
-          row.option_d_type?.toLowerCase() || "text",
-          row.option_d_text || null,
-          row.option_d_image || null,
-
-          row.correct_answer,
-          row.reference_text || null,
-          row.reference_video_url || null
-        ]);
-      })
-      .on("end", async () => {
-        try {
-          if (!questions.length) {
-            return res.status(400).json({
-              success: false,
-              message: "No valid questions found in CSV"
-            });
-          }
-
-          await db.query(
-            `INSERT INTO questions (
-              test_id, question_type, question_text, question_image,
-              option_a_type, option_a_text, option_a_image,
-              option_b_type, option_b_text, option_b_image,
-              option_c_type, option_c_text, option_c_image,
-              option_d_type, option_d_text, option_d_image,
-              correct_answer, reference_text, reference_video_url
-            ) VALUES ?`,
-            [questions]
-          );
-
-          res.json({
-            success: true,
-            message: "Questions & images uploaded successfully"
-          });
-
-        } catch (err) {
-          console.error("DB INSERT ERROR:", err);
-          res.status(500).json({
-            success: false,
-            message: "Failed to insert questions"
-          });
-        }
-      })
-      .on("error", (err) => {
-        console.error("CSV ERROR:", err);
-        res.status(400).json({
-          success: false,
-          message: err.message
-        });
+      const options = optionLabels.map((label) => {
+        const key = label.toLowerCase();
+        const type = String(row[`option_${key}_type`] || "text").trim().toLowerCase();
+        const text = row[`option_${key}_text`];
+        if (
+          !["text", "image"].includes(type) ||
+          (text != null && typeof text !== "string") ||
+          (text && text.length > 10000)
+        ) throw new Error(`Invalid option ${label} type or text`);
+        return [
+          label,
+          type,
+          text || null,
+          validateImageReference(row[`option_${key}_image`])
+        ];
       });
 
-  } catch (err) {
-    console.error("UPLOAD ERROR:", err);
-    res.status(500).json({
-      success: false,
-      message: "Server error"
+      return {
+        questionType,
+        questionText: row.question_text || null,
+        questionImage: validateImageReference(row.question_image),
+        answer,
+        referenceText: row.reference_text || null,
+        referenceVideoUrl: row.reference_video_url || null,
+        options
+      };
     });
+
+    await connection.beginTransaction();
+    for (const question of prepared) {
+      const [result] = await connection.execute(
+        `INSERT INTO questions
+         (test_id, question_type, question_text, question_image, correct_answer, reference_text, reference_video_url)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          req.params.test_id, question.questionType, question.questionText, question.questionImage,
+          question.answer, question.referenceText, question.referenceVideoUrl
+        ]
+      );
+      for (const option of question.options) {
+        await connection.execute(
+          `INSERT INTO options (question_id, option_label, option_type, option_text, option_image)
+           VALUES (?, ?, ?, ?, ?)`,
+          [result.insertId, ...option]
+        );
+      }
+    }
+    await connection.execute(
+      "UPDATE tests SET total_questions = ? WHERE test_id = ?",
+      [prepared.length, req.params.test_id]
+    );
+    await connection.commit();
+    res.status(201).json({ success: true, message: "Questions uploaded successfully" });
+  } catch (error) {
+    await connection.rollback();
+    if (
+      error.message.startsWith("Each row") ||
+      error.message.startsWith("Invalid option") ||
+      error.message.startsWith("Question image fields")
+    ) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    console.error("Question CSV upload error:", error);
+    res.status(500).json({ success: false, message: "Failed to upload questions" });
+  } finally {
+    connection.release();
   }
 };
 
-/* =====================================================
-   FETCH QUESTIONS FOR TEST UI
-===================================================== */
 exports.getQuestionsByTest = async (req, res) => {
   try {
     const { testId } = req.params;
-
-    /* 1️⃣ Fetch test, batch & time */
-    const [[test]] = await db.query(
-      `SELECT 
-         t.test_time,
-         t.test_name,
-         b.batch_name
-       FROM tests t
-       JOIN batch b ON t.batch_id = b.batch_id
-       WHERE t.test_id = ?`,
+    if (!/^\d+$/.test(testId)) {
+      return res.status(400).json({ success: false, message: "Invalid test ID" });
+    }
+    const [tests] = await db.execute(
+      `SELECT t.test_time, t.test_name, b.batch_id, b.batch_name
+       FROM tests t JOIN batch b ON b.batch_id = t.batch_id
+       WHERE t.test_id = ? AND b.status = 'published'`,
       [testId]
     );
-
-    if (!test) {
-      return res.json({
-        success: false,
-        message: "Test not found"
-      });
+    if (!tests.length) return res.status(404).json({ success: false, message: "Test not found" });
+    if (!(await hasBatchAccess(req.user, tests[0].batch_id))) {
+      return res.status(403).json({ success: false, message: "Successful batch access is required" });
     }
 
-    /* 2️⃣ Fetch questions */
-    const [questions] = await db.query(
-      `SELECT
-        question_id,
-        question_text,
-        question_image,
-        option_a_text, option_a_image,
-        option_b_text, option_b_image,
-        option_c_text, option_c_image,
-        option_d_text, option_d_image
-       FROM questions
-       WHERE test_id = ?
-       ORDER BY question_id`,
-      [testId]
-    );
-
-    /* 3️⃣ Respond */
+    const questions = await loadQuestions(testId);
     res.json({
       success: true,
-      test_time: test.test_time,
-      test_name: test.test_name,
-      batch_name: test.batch_name,
+      test_time: tests[0].test_time,
+      test_name: tests[0].test_name,
+      batch_name: tests[0].batch_name,
       total_questions: questions.length,
       questions
     });
-
-  } catch (err) {
-    console.error("FETCH ERROR:", err);
-    res.status(500).json({
-      success: false,
-      message: "Server error"
-    });
+  } catch (error) {
+    console.error("Fetch questions error:", error);
+    res.status(500).json({ success: false, message: "Failed to fetch questions" });
   }
 };
 
-/**
- * Upload question images to:
- * uploads/questions/{batch_name}/{test_name}/
- */
 exports.uploadQuestionImages = async (req, res) => {
   try {
     const { batch_id, test_id } = req.body;
-
-    if (!batch_id || !test_id) {
-      return res.status(400).json({
-        success: false,
-        message: "batch_id and test_id are required"
-      });
+    if (!/^\d+$/.test(String(batch_id || "")) || !/^\d+$/.test(String(test_id || ""))) {
+      return res.status(400).json({ success: false, message: "Valid batch_id and test_id are required" });
+    }
+    if (!req.files?.length) {
+      return res.status(400).json({ success: false, message: "No images uploaded" });
+    }
+    if (req.files.some((file) => !isValidImage(file.buffer, file.mimetype))) {
+      return res.status(400).json({ success: false, message: "Only valid JPEG, PNG, GIF, or WebP images are allowed" });
     }
 
-    if (!req.files || req.files.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "No images uploaded"
-      });
-    }
-
-    /* 1️⃣ Fetch batch_name & test_name */
-    const [[test]] = await db.query(
+    const [tests] = await db.execute(
       `SELECT t.test_name, b.batch_name
-       FROM tests t
-       JOIN batch b ON t.batch_id = b.batch_id
+       FROM tests t JOIN batch b ON b.batch_id = t.batch_id
        WHERE t.test_id = ? AND b.batch_id = ?`,
       [test_id, batch_id]
     );
+    if (!tests.length) return res.status(404).json({ success: false, message: "Batch or test not found" });
 
-    if (!test) {
-      return res.status(404).json({
-        success: false,
-        message: "Batch/Test not found"
-      });
-    }
-
-    const safeBatch = test.batch_name.replace(/\s+/g, "_");
-    const safeTest = test.test_name.replace(/\s+/g, "_");
-
-    /* 2️⃣ Destination folder */
-    const DEST_DIR = path.join(
-      __dirname,
-      `../uploads/questions/${safeBatch}/${safeTest}`
+    const directory = path.join(
+      __dirname, "../uploads/questions",
+      safeFolderPart(tests[0].batch_name), safeFolderPart(tests[0].test_name)
     );
+    fs.mkdirSync(directory, { recursive: true });
 
-    if (!fs.existsSync(DEST_DIR)) {
-      fs.mkdirSync(DEST_DIR, { recursive: true });
-    }
-
-    /* 3️⃣ Save images */
-    const savedImages = [];
-
+    const images = [];
     for (const file of req.files) {
-      const ext = path.extname(file.originalname);
-      const base = path.basename(file.originalname, ext);
-      const filename = `${base}${ext}`;
-
-      const fullPath = path.join(DEST_DIR, filename);
-
-      fs.writeFileSync(fullPath, file.buffer);
-
-      savedImages.push({
-        original: file.originalname,
-        stored_path: `uploads/questions/${safeBatch}/${safeTest}/${filename}`
-      });
+      const filename = path.basename(file.originalname);
+      if (!filename || /[\\/]/.test(filename) || filename !== file.originalname || path.extname(filename).toLowerCase() !== {
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/gif": ".gif",
+        "image/webp": ".webp"
+      }[file.mimetype]) {
+        return res.status(400).json({ success: false, message: "Image filenames must have a matching safe extension" });
+      }
+      try {
+        fs.writeFileSync(path.join(directory, filename), file.buffer, { flag: "wx" });
+      } catch (error) {
+        if (error.code === "EEXIST") {
+          return res.status(409).json({ success: false, message: `Image ${filename} already exists` });
+        }
+        throw error;
+      }
+      images.push({ original: filename, stored_path: filename });
     }
-
-    res.json({
-      success: true,
-      message: "Images uploaded successfully",
-      batch: safeBatch,
-      test: safeTest,
-      images: savedImages
-    });
-
-  } catch (err) {
-    console.error("UPLOAD IMAGE ERROR:", err);
-    res.status(500).json({
-      success: false,
-      message: "Server error while uploading images"
-    });
+    res.json({ success: true, message: "Images uploaded successfully", images });
+  } catch (error) {
+    console.error("Question image upload error:", error);
+    res.status(500).json({ success: false, message: "Failed to upload images" });
   }
 };
 
-/**
- * Upload question videos to:
- * uploads/questions/{batch_name}/{test_name}/videos/
- */
-exports.uploadQuestionVideos = async (req, res) => {
+exports.getQuestionAsset = async (req, res) => {
   try {
-    const { batch_id, test_id } = req.body;
-
-    if (!batch_id || !test_id) {
-      return res.status(400).json({
-        success: false,
-        message: "batch_id and test_id are required"
-      });
+    const { testId, filename } = req.params;
+    if (!/^\d+$/.test(testId) || /[\\/]/.test(filename) || path.basename(filename) !== filename) {
+      return res.status(400).json({ success: false, message: "Invalid asset request" });
     }
-
-    if (!req.files || req.files.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "No videos uploaded"
-      });
+    if (![".jpg", ".jpeg", ".png", ".gif", ".webp"].includes(path.extname(filename).toLowerCase())) {
+      return res.status(404).json({ success: false, message: "Question image not found" });
     }
-
-    /* 1️⃣ Fetch batch_name & test_name */
-    const [[test]] = await db.query(
-      `SELECT t.test_name, b.batch_name
-       FROM tests t
-       JOIN batch b ON t.batch_id = b.batch_id
-       WHERE t.test_id = ? AND b.batch_id = ?`,
-      [test_id, batch_id]
+    const [tests] = await db.execute(
+      `SELECT t.test_name, b.batch_name, b.batch_id
+       FROM tests t JOIN batch b ON b.batch_id = t.batch_id
+       WHERE t.test_id = ? AND b.status = 'published'`,
+      [testId]
     );
-
-    if (!test) {
-      return res.status(404).json({
-        success: false,
-        message: "Batch/Test not found"
-      });
+    if (!tests.length) return res.status(404).json({ success: false, message: "Test not found" });
+    if (!(await hasBatchAccess(req.user, tests[0].batch_id))) {
+      return res.status(403).json({ success: false, message: "Successful batch access is required" });
     }
-
-    const safeBatch = test.batch_name.replace(/\s+/g, "_");
-    const safeTest = test.test_name.replace(/\s+/g, "_");
-
-    /* 2️⃣ Destination folder */
-    const DEST_DIR = path.join(
-      __dirname,
-      `../uploads/questions/${safeBatch}/${safeTest}/videos`
+    const assetPath = path.join(
+      __dirname, "../uploads/questions",
+      safeFolderPart(tests[0].batch_name), safeFolderPart(tests[0].test_name), filename
     );
+    res.set("Cache-Control", "private, no-store");
+    res.sendFile(assetPath, (error) => {
+      if (error && !res.headersSent) res.status(error.statusCode || 404).end();
+    });
+  } catch (error) {
+    console.error("Question asset error:", error);
+    res.status(500).json({ success: false, message: "Failed to fetch question image" });
+  }
+};
 
-    if (!fs.existsSync(DEST_DIR)) {
-      fs.mkdirSync(DEST_DIR, { recursive: true });
+exports.getAdminQuestions = async (req, res) => {
+  try {
+    const { testId } = req.params;
+    if (!/^\d+$/.test(testId)) return res.status(400).json({ success: false, message: "Invalid test ID" });
+    const [tests] = await db.execute("SELECT test_id FROM tests WHERE test_id = ?", [testId]);
+    if (!tests.length) return res.status(404).json({ success: false, message: "Test not found" });
+    res.json({ success: true, questions: await loadQuestions(testId) });
+  } catch (error) {
+    console.error("Admin question fetch error:", error);
+    res.status(500).json({ success: false, message: "Failed to fetch questions" });
+  }
+};
+
+exports.editTestQuestion = async (req, res) => {
+  try {
+    const { test_id, question_id, field, new_value } = req.body || {};
+    if (
+      !/^\d+$/.test(String(test_id || "")) ||
+      !/^\d+$/.test(String(question_id || "")) ||
+      typeof field !== "string" ||
+      typeof new_value !== "string" || new_value.length > 10000
+    ) {
+      return res.status(400).json({ success: false, message: "Invalid question update" });
     }
 
-    /* 3️⃣ Save videos */
-    const savedVideos = [];
-
-    for (const file of req.files) {
-      const ext = path.extname(file.originalname);
-      const base = path.basename(file.originalname, ext);
-      const filename = `${base}${ext}`;
-
-      const fullPath = path.join(DEST_DIR, filename);
-
-      fs.writeFileSync(fullPath, file.buffer);
-
-      savedVideos.push({
-        original: file.originalname,
-        stored_path: `uploads/questions/${safeBatch}/${safeTest}/videos/${filename}`
-      });
+    const questionFields = new Set(["question_type", "question_text", "question_image", "correct_answer", "reference_text"]);
+    const optionMatch = /^option_([a-d])_(type|text|image)$/.exec(field);
+    if (questionFields.has(field)) {
+      if (field === "question_type" && !["text", "image"].includes(new_value)) {
+        return res.status(400).json({ success: false, message: "Invalid question type" });
+      }
+      if (field === "correct_answer" && !optionLabels.includes(new_value.toUpperCase())) {
+        return res.status(400).json({ success: false, message: "Invalid correct answer" });
+      }
+      const value = field === "correct_answer" ? new_value.toUpperCase() : new_value;
+      const [result] = await db.execute(
+        `UPDATE questions SET ${field} = ? WHERE question_id = ? AND test_id = ?`,
+        [value, question_id, test_id]
+      );
+      if (!result.affectedRows) return res.status(404).json({ success: false, message: "Question not found" });
+    } else if (optionMatch) {
+      const label = optionMatch[1].toUpperCase();
+      const column = { type: "option_type", text: "option_text", image: "option_image" }[optionMatch[2]];
+      if (column === "option_type" && !["text", "image"].includes(new_value)) {
+        return res.status(400).json({ success: false, message: "Invalid option type" });
+      }
+      const [questions] = await db.execute(
+        "SELECT question_id FROM questions WHERE question_id = ? AND test_id = ?",
+        [question_id, test_id]
+      );
+      if (!questions.length) return res.status(404).json({ success: false, message: "Question not found" });
+      await db.execute(
+        `INSERT INTO options (question_id, option_label, ${column})
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE ${column} = VALUES(${column})`,
+        [question_id, label, new_value]
+      );
+    } else {
+      return res.status(400).json({ success: false, message: "Invalid field selected" });
     }
 
-    res.json({
-      success: true,
-      message: "Videos uploaded successfully",
-      batch: safeBatch,
-      test: safeTest,
-      videos: savedVideos
-    });
-
-  } catch (err) {
-    console.error("UPLOAD VIDEO ERROR:", err);
-    res.status(500).json({
-      success: false,
-      message: "Server error while uploading videos"
-    });
+    res.json({ success: true, message: "Question updated successfully" });
+  } catch (error) {
+    console.error("Question update error:", error);
+    res.status(500).json({ success: false, message: "Failed to update question" });
   }
 };

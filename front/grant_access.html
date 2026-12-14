@@ -283,7 +283,9 @@ const params = new URLSearchParams(window.location.search);
 const enrollId = params.get("enroll_id");
 
 async function loadEnrollData() {
-  const res = await fetch(`/api/enroll/${enrollId}`);
+  const res = await fetch(`/api/enroll/${enrollId}`, {
+    headers: { Authorization: "Bearer " + localStorage.getItem("token") }
+  });
   const { success, data } = await res.json();
 
   if (!success) {
@@ -294,15 +296,21 @@ async function loadEnrollData() {
   enroll_id.value = data.enroll_id;
   email.value = data.email;
   username.value = data.username;
-  batch_id.innerHTML = `<option value="${data.batch_id}">
-    ${data.batch_name}
-  </option>`;
+  const batchOption = document.createElement("option");
+  batchOption.value = data.batch_id;
+  batchOption.textContent = data.batch_name;
+  batch_id.replaceChildren(batchOption);
   batch_price.value = `₹ ${data.batch_price}`;
   payment_status.value = data.payment_status;
   paid_through.value = data.paid_through;
 
   if (data.payment_image) {
-    document.getElementById("proofImage").src = `/uploads/payments/${data.payment_image}`;
+    const proofResponse = await fetch(`/api/enroll/payment/${enrollId}`, {
+      headers: { Authorization: "Bearer " + localStorage.getItem("token") }
+    });
+    if (proofResponse.ok) {
+      document.getElementById("proofImage").src = URL.createObjectURL(await proofResponse.blob());
+    }
   } else {
     proofSection.style.display = "none";
   }

@@ -1,4 +1,4 @@
-const jwt = require("jsonwebtoken");
+const { verifyToken } = require("../helpers/authhelper");
 
 module.exports = (req, res, next) => {
   const authHeader = req.headers.authorization;
@@ -9,11 +9,12 @@ module.exports = (req, res, next) => {
   }
 
   try {
-    const token = authHeader.split(" ")[1];
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = decoded;
-  } catch (err) {
-    req.user = null;
+    if (!authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({ message: "Invalid authorization header" });
+    }
+    req.user = verifyToken(authHeader.slice(7).trim());
+  } catch (error) {
+    return res.status(401).json({ message: "Invalid or expired token" });
   }
 
   next();

@@ -2,10 +2,11 @@ const express = require("express");
 const router = express.Router();
 const materialController = require("../controllers/materialcontroller");
 const verifyToken = require("../middlewares/authmiddleware");
+const requireRole = require("../middlewares/rolemiddleware");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
-const optionalAuth = require("../middlewares/optionalAuth");
+const crypto = require("crypto");
 
 /* ============================
    MULTER STORAGE CONFIG
@@ -22,10 +23,7 @@ const storage = multer.diskStorage({
   },
 
   filename: (req, file, cb) => {
-    const batchId = req.body.batch_id || "NA";
-    const ext = path.extname(file.originalname);
-    const base = path.basename(file.originalname, ext);
-    cb(null, `${batchId}_${Date.now()}_${base}${ext}`);
+    cb(null, `${crypto.randomBytes(16).toString("hex")}.pdf`);
   }
 });
 
@@ -33,7 +31,8 @@ const storage = multer.diskStorage({
    FILE FILTER
 ============================ */
 const fileFilter = (req, file, cb) => {
-  if (file.mimetype === "application/pdf") {
+  if (file.mimetype === "application/pdf" &&
+      path.extname(file.originalname).toLowerCase() === ".pdf") {
     cb(null, true);
   } else {
     cb(new Error("Only PDF files allowed"), false);
@@ -43,7 +42,7 @@ const fileFilter = (req, file, cb) => {
 const upload = multer({
   storage,
   fileFilter,
-  limits: { fileSize: 10 * 1024 * 1024 } // 10MB
+  limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 3, fieldSize: 1024, parts: 4 }
 });
 
 /* ============================
@@ -51,23 +50,11 @@ const upload = multer({
 ============================ */
 
 // 🔐 Upload material (PROTECTED — UNCHANGED)
-router.post(
-  "/upload",
-  verifyToken,
-  upload.single("file"),
-  materialController.uploadMaterial
-);
+router.post("/upload", verifyToken, requireRole("admin"), upload.single("file"), materialController.uploadMaterial);
 
-// 🔓 Fetch materials by batch (PUBLIC)
-router.get(
-  "/batch/:batchId",
-  materialController.getMaterialsByBatch
-);
+router.get("/batch/:batchId", verifyToken, materialController.getMaterialsByBatch);
+router.get("/file/:materialId", verifyToken, materialController.getMaterialFile);
 
-router.get(
-  "/access/:materialId",
-  optionalAuth,
-  materialController.checkMaterialAccess
-);
+router.get("/access/:materialId", verifyToken, materialController.checkMaterialAccess);
 
 module.exports = router;

@@ -97,7 +97,7 @@ function toggleMenu() {
 /* ===== Load Batches ===== */
 async function loadBatches() {
   try {
-    const res = await fetch("/api/batch/tests", {
+    const res = await fetch("/api/batch", {
       headers: {
         Authorization: "Bearer " + localStorage.getItem("token")
       }
@@ -108,7 +108,7 @@ async function loadBatches() {
 
     select.innerHTML = `<option value="">-- Select Batch --</option>`;
 
-    data.batches.forEach(batch => {
+    data.filter(batch => batch.batch_for === "Tests").forEach(batch => {
       const option = document.createElement("option");
       option.value = batch.batch_id;
       option.textContent = batch.batch_name;
@@ -121,6 +121,47 @@ async function loadBatches() {
 }
 
 /* ===== Create Test + Upload CSV ===== */
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let value = "";
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (quoted) {
+      if (character === '"' && text[index + 1] === '"') {
+        value += '"';
+        index += 1;
+      } else if (character === '"') {
+        quoted = false;
+      } else {
+        value += character;
+      }
+    } else if (character === '"' && value.length === 0) {
+      quoted = true;
+    } else if (character === ",") {
+      row.push(value);
+      value = "";
+    } else if (character === "\n" || character === "\r") {
+      if (character === "\r" && text[index + 1] === "\n") index += 1;
+      row.push(value);
+      if (row.some(cell => cell.trim())) rows.push(row);
+      row = [];
+      value = "";
+    } else {
+      value += character;
+    }
+  }
+  if (quoted) throw new Error("CSV contains an unclosed quoted field");
+  row.push(value);
+  if (row.some(cell => cell.trim())) rows.push(row);
+  if (rows.length < 2) throw new Error("CSV must include headers and at least one question");
+
+  const headers = rows.shift().map(header => header.replace(/^\uFEFF/, "").trim());
+  if (headers.some(header => !header)) throw new Error("CSV contains an empty column name");
+  return rows.map(cells => Object.fromEntries(headers.map((header, index) => [header, cells[index] || ""])));
+}
+
 document.getElementById("createTestForm").addEventListener("submit", async (e) => {
   e.preventDefault();
 
@@ -129,6 +170,13 @@ document.getElementById("createTestForm").addEventListener("submit", async (e) =
   msg.style.color = "black";
 
   try {
+    const questionFile = questions_csv.files[0];
+    if (!questionFile || questionFile.size > 5 * 1024 * 1024 || !questionFile.name.toLowerCase().endsWith(".csv")) {
+      throw new Error("Choose a CSV question file no larger than 5 MB");
+    }
+    const questions = parseCsv(await questionFile.text());
+    if (questions.length > 1000) throw new Error("A test may contain at most 1000 questions");
+
     /* STEP 1️⃣ CREATE TEST */
     const testRes = await fetch("/api/tests", {
       method: "POST",
@@ -156,15 +204,13 @@ document.getElementById("createTestForm").addEventListener("submit", async (e) =
     const testId = testData.test_id;
 
     /* STEP 2️⃣ UPLOAD QUESTIONS CSV */
-    const csvFormData = new FormData();
-    csvFormData.append("questions_csv", questions_csv.files[0]);
-
     const csvRes = await fetch(`/api/questions/upload/${testId}`, {
       method: "POST",
       headers: {
+        "Content-Type": "application/json",
         Authorization: "Bearer " + localStorage.getItem("token")
       },
-      body: csvFormData
+      body: JSON.stringify({ questions })
     });
 
     const csvData = await csvRes.json();

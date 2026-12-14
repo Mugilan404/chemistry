@@ -80,8 +80,11 @@
 const params = new URLSearchParams(window.location.search);
 const batchId = params.get("batch_id");
 const container = document.getElementById("class-list");
+const token = localStorage.getItem("token");
 
-if (!batchId) {
+if (!token) {
+  window.location.href = "student-login.html";
+} else if (!batchId) {
   container.innerHTML = "<p>❌ Invalid batch selected.</p>";
 } else {
   loadClasses();
@@ -89,7 +92,9 @@ if (!batchId) {
 
 async function loadClasses() {
   try {
-    const res = await fetch(`/api/classes/batch/${batchId}`);
+    const res = await fetch(`/api/classes/batch/${batchId}`, {
+      headers: { Authorization: "Bearer " + token }
+    });
     const data = await res.json();
 
     console.log("Backend response:", data);
@@ -107,12 +112,29 @@ async function loadClasses() {
       const card = document.createElement("div");
       card.className = "material-card";
 
-      card.innerHTML = `
-        <h3>${cls.topic}</h3>
-        <p class="date">📅 Date: ${new Date(cls.class_date).toLocaleDateString()}</p>
-        <p class="time">⏰ Time: ${cls.class_time}</p>
-        <a href="${cls.joinclass}" target="_blank" class="btn">🔗 Join Class</a>
-      `;
+      const heading = document.createElement("h3");
+      heading.textContent = cls.topic;
+      const date = document.createElement("p");
+      date.className = "date";
+      date.textContent = `📅 Date: ${new Date(cls.class_date).toLocaleDateString()}`;
+      const time = document.createElement("p");
+      time.className = "time";
+      time.textContent = `⏰ Time: ${cls.class_time}`;
+      card.append(heading, date, time);
+      try {
+        const joinUrl = new URL(cls.joinclass);
+        if (joinUrl.protocol === "https:") {
+          const link = document.createElement("a");
+          link.href = joinUrl.href;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.className = "btn";
+          link.textContent = "🔗 Join Class";
+          card.appendChild(link);
+        }
+      } catch {
+        // Do not render a link if a legacy class URL is invalid.
+      }
 
       container.appendChild(card);
     });

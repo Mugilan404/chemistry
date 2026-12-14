@@ -1,0 +1,9 @@
+# Security setup
+
+- Keep `.env` out of source control. Configure the variables shown in `.env.example`; generate `JWT_SECRET` with `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` and set `CORS_ORIGINS` to the exact browser origins that should access the API.
+- Rotate the database account password at the database host/provider, then update `DB_PASSWORD` in local and deployed environment configuration. This workspace can rotate its local JWT signing secret, but cannot safely change the database provider credential for all connected services.
+- For an existing database, back it up and apply `backend/config/migrations/20261214_security_and_question_options.sql` once. The migration copies existing option data into `options` and then drops the old option columns. For a new database, initialize from `sql.txt` instead; do not run the migration after the new schema has been created.
+- Create or replace the initial administrator interactively with `node scripts/create-admin.js`. The script accepts the legacy seeded admin identity only, requires a strong password entered without echo, and records completion so it cannot be rerun.
+- Upload storage is private by default. Only popup images are served publicly; materials, question images, and payment proofs go through authenticated routes.
+- The React frontend source is in `react/src`. Use `npm run dev` for Vite development (with the API server on port 3000), `npm run build` to create the production bundle, and `npm start` to build and serve it. Existing `.html` paths and query parameters are routed to the React app; `/api/*` endpoints remain on Express.
+- If an old `.env` or upload was committed, removing it from the current Git index does not erase it from prior commits. Rotate any credentials that were exposed and coordinate history cleanup before treating the repository history as safe.

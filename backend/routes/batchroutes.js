@@ -3,12 +3,13 @@ const router = express.Router();
 
 const batchController = require("../controllers/batchcontroller");
 const authMiddleware = require("../middlewares/authmiddleware");
+const requireRole = require("../middlewares/rolemiddleware");
 
 /* CREATE */
-router.post("/create", batchController.createBatch);
+router.post("/create", authMiddleware, requireRole("admin"), batchController.createBatch);
 
 /* ALL */
-router.get("/", batchController.getBatches);
+router.get("/", authMiddleware, batchController.getBatches);
 
 /* MATERIAL BATCHES */
 router.get("/materials", batchController.getMaterialBatches);
@@ -25,7 +26,9 @@ router.get("/my-batches", authMiddleware, batchController.getMyBatches);
 /* User accessible batches */
 router.get(
   "/user-batches/:email", // optional but recommended
+  authMiddleware,
+  requireRole("admin"),
   batchController.getUserAccessibleBatches
 );
-router.delete("/revoke", batchController.RevokeAccess);
+router.delete("/revoke", authMiddleware, requireRole("admin"), batchController.RevokeAccess);
 module.exports = router;
