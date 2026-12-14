@@ -1,7 +1,6 @@
 const db = require("../config/db");
 const fs = require("fs");
 const path = require("path");
-const { hasBatchAccess } = require("../helpers/batchaccess");
 
 /* =====================================
    UPLOAD MATERIAL (PROTECTED)
@@ -93,7 +92,7 @@ exports.uploadMaterial = async (req, res) => {
 
 
 /* =====================================
-   GET MATERIALS BY BATCH (PUBLIC)
+   GET PUBLISHED MATERIALS BY BATCH
 ===================================== */
 exports.getMaterialsByBatch = async (req, res) => {
   try {
@@ -101,10 +100,6 @@ exports.getMaterialsByBatch = async (req, res) => {
     if (!/^\d+$/.test(batchId)) {
       return res.status(400).json({ success: false, message: "Invalid batch ID" });
     }
-    if (!(await hasBatchAccess(req.user, batchId))) {
-      return res.status(403).json({ success: false, message: "Successful batch access is required" });
-    }
-
     const sql = `
       SELECT
         material_id,
@@ -114,6 +109,7 @@ exports.getMaterialsByBatch = async (req, res) => {
       FROM Materials m
       JOIN batch b ON b.batch_id = m.batch_id
       WHERE m.batch_id = ? AND b.status = 'published'
+        AND (b.batch_expiry IS NULL OR b.batch_expiry >= CURRENT_DATE)
       ORDER BY created_at DESC
     `;
 
@@ -143,8 +139,10 @@ exports.checkMaterialAccess = async (req, res) => {
     /* 1️⃣ Fetch material */
     const [materials] = await db.execute(
       `SELECT material_id, material_path, batch_id
-       FROM Materials
-       WHERE material_id = ?`,
+       FROM Materials m
+       JOIN batch b ON b.batch_id = m.batch_id
+       WHERE material_id = ? AND b.status = 'published'
+         AND (b.batch_expiry IS NULL OR b.batch_expiry >= CURRENT_DATE)`,
       [materialId]
     );
 
@@ -156,16 +154,6 @@ exports.checkMaterialAccess = async (req, res) => {
     }
 
     const material = materials[0];
-
-    const hasAccess = await hasBatchAccess(req.user, material.batch_id);
-    if (!hasAccess) {
-      return res.status(403).json({
-        success: false,
-        hasAccess: false,
-        batch_id: material.batch_id,
-        message: "Successful batch access is required"
-      });
-    }
 
     /* 4️⃣ Log material view */
     await db.execute(
@@ -206,10 +194,6 @@ exports.getMaterialFile = async (req, res) => {
       [materialId]
     );
     if (!materials.length) return res.status(404).json({ success: false, message: "Material not found" });
-    if (!(await hasBatchAccess(req.user, materials[0].batch_id))) {
-      return res.status(403).json({ success: false, message: "Successful batch access is required" });
-    }
-
     const filename = path.basename(materials[0].material_path);
     if (!filename.toLowerCase().endsWith(".pdf")) {
       return res.status(404).json({ success: false, message: "Material not found" });

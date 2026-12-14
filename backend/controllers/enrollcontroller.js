@@ -47,6 +47,26 @@ exports.getBatchById = async (req, res) => {
   }
 };
 
+exports.getMyEnrollmentStatuses = async (req, res) => {
+  try {
+    const [enrollments] = await db.execute(
+      `SELECT e.batch_id, e.enroll_status, COALESCE(a.payment_status, 'PENDING') AS payment_status
+       FROM enroll e
+       LEFT JOIN access a ON a.user_id = e.user_id AND a.batch_id = e.batch_id
+       WHERE e.user_id = ?
+       UNION
+       SELECT a.batch_id, NULL AS enroll_status, a.payment_status
+       FROM access a
+       WHERE a.user_id = ? AND a.payment_status = 'SUCCESS'`,
+      [req.user.user_id, req.user.user_id]
+    );
+    return res.json({ success: true, enrollments });
+  } catch (error) {
+    console.error("Fetch student enrollment statuses error:", error);
+    return res.status(500).json({ success: false, message: "Failed to fetch enrollment statuses" });
+  }
+};
+
 /* 🔹 Enroll + payment upload */
 exports.submitEnrollment = async (req, res) => {
   let keepPaymentFile = false;

@@ -57,6 +57,28 @@ test("free enrollment activates SUCCESS access without creating a payment reques
   }
 });
 
+test("student enrollment status includes submitted and successful batch enrollments", async () => {
+  const originalExecute = db.execute;
+  db.execute = async (sql, values) => {
+    assert.match(sql, /FROM enroll e/);
+    assert.match(sql, /FROM access a/);
+    assert.deepEqual(values, [5, 5]);
+    return [[
+      { batch_id: 8, enroll_status: "enrolled", payment_status: "PENDING" },
+      { batch_id: 9, enroll_status: null, payment_status: "SUCCESS" }
+    ]];
+  };
+
+  try {
+    const response = createResponse();
+    await enrollmentController.getMyEnrollmentStatuses({ user: { user_id: 5 } }, response);
+    assert.equal(response.payload.success, true);
+    assert.deepEqual(response.payload.enrollments.map(({ batch_id }) => batch_id), [8, 9]);
+  } finally {
+    db.execute = originalExecute;
+  }
+});
+
 test("admin payment review grants enrollment status only for SUCCESS payments", async () => {
   const originalGetConnection = db.getConnection;
   const enrollmentStatuses = [];

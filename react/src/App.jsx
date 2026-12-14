@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api, getRoleFromToken } from "./api.js";
 import logoUrl from "../../front/img/logo.webp";
+import paymentQrUrl from "../../front/img/qr.jpeg";
 
 const STUDENT_LOGIN = "/student-login.html";
 const ADMIN_LOGIN = "/admin-login.html";
@@ -52,7 +53,7 @@ function PageFrame({ children, title, admin = false }) {
     "/classDetails.html": "/online_class.html"
   })[location.pathname] || location.pathname;
   const links = admin
-    ? [["Dashboard", "/admin_dashboard.html"], ["Create batch", "/create-batch.html"], ["Requests", "/view_requests.html"]]
+    ? [["Admin panel", "/admin_dashboard.html"], ["Create batch", "/create-batch.html"], ["Requests", "/view_requests.html"]]
     : [["Home", "/home.html"], ["Study materials", "/study_materials.html"], ["Online tests", "/online_test.html"], ["Online classes", "/online_class.html"]];
   const logout = () => {
     localStorage.removeItem("token");
@@ -78,7 +79,7 @@ function PageFrame({ children, title, admin = false }) {
         <div className={`nav-links${menuOpen ? " is-open" : ""}`} id="primary-navigation">
           {links.map(([label, href]) => <Link key={href} to={href} aria-current={activePath === href ? "page" : undefined} onClick={() => setMenuOpen(false)}>{label}</Link>)}
           {signedIn
-            ? <><Link to={admin ? "/admin_dashboard.html" : "/user_dashboard.html"} aria-current={location.pathname === (admin ? "/admin_dashboard.html" : "/user_dashboard.html") ? "page" : undefined} onClick={() => setMenuOpen(false)}>{admin ? "Admin panel" : "Dashboard"}</Link><a href={STUDENT_LOGIN} onClick={(event) => { event.preventDefault(); setMenuOpen(false); logout(); }}>Logout</a></>
+            ? <>{!admin && <Link to="/user_dashboard.html" aria-current={location.pathname === "/user_dashboard.html" ? "page" : undefined} onClick={() => setMenuOpen(false)}>Dashboard</Link>}<a href={STUDENT_LOGIN} onClick={(event) => { event.preventDefault(); setMenuOpen(false); logout(); }}>Logout</a></>
             : <Link to={STUDENT_LOGIN} aria-current={location.pathname === STUDENT_LOGIN ? "page" : undefined} onClick={() => setMenuOpen(false)}>Login</Link>}
         </div>
       </nav>
@@ -253,6 +254,15 @@ function BatchCatalog({ kind }) {
   };
   const config = configs[kind];
   const result = useResource(() => api(config.endpoint), [config.endpoint]);
+  const isStudent = getRoleFromToken() === "student";
+  const enrollmentResult = useResource(
+    () => isStudent ? api("/api/enroll/my-status") : Promise.resolve({ enrollments: [] }),
+    [isStudent]
+  );
+  const enrolledBatchIds = new Map(normalizeList(enrollmentResult.data, "enrollments").map((enrollment) => [
+    String(enrollment.batch_id),
+    enrollment
+  ]));
   const batches = normalizeList(result.data, "batches");
   const [query, setQuery] = useState("");
   const [sortOrder, setSortOrder] = useState("newest");
@@ -289,7 +299,15 @@ function BatchCatalog({ kind }) {
             : kind === "tests"
               ? `/testlist.html?batch_id=${encodeURIComponent(batch.batch_id)}`
               : `/ClassDetails.html?batch_id=${encodeURIComponent(batch.batch_id)}`}>Browse</Link>
-          <Link to={`/enroll.html?batch_id=${encodeURIComponent(batch.batch_id)}`}>Enroll</Link>
+          {!isStudent
+            ? <Link to={`/enroll.html?batch_id=${encodeURIComponent(batch.batch_id)}`}>Enroll</Link>
+            : enrollmentResult.loading
+              ? <span className="muted" role="status">Checking enrollment…</span>
+              : enrollmentResult.error
+                ? <span className="error" role="alert">Enrollment status unavailable.</span>
+                : enrolledBatchIds.has(String(batch.batch_id))
+                  ? <span className="status-badge" data-status="SUCCESS">{enrolledBatchIds.get(String(batch.batch_id)).payment_status === "SUCCESS" || enrolledBatchIds.get(String(batch.batch_id)).enroll_status === "granted access" ? "Already enrolled" : "Enrollment submitted"}</span>
+                  : <Link to={`/enroll.html?batch_id=${encodeURIComponent(batch.batch_id)}`}>Enroll</Link>}
         </div>
       </article>)}</div> : <p>{batches.length ? "No courses match your search." : "No published batches available."}</p>}
     </Status>
@@ -306,14 +324,19 @@ function StudentDashboard() {
     <section className="panel">
       <h2>My batches</h2>
       <Status loading={batchesResult.loading} error={batchesResult.error}>
-        {batches.length ? <div className="grid">{batches.map((batch) => <article className="card" key={batch.batch_id}>
-          <h3>{batch.batch_name}</h3><p>{batch.batch_for}</p>
-          <div className="inline-actions">
-            <Link to={`/materials.html?batch_id=${encodeURIComponent(batch.batch_id)}`}>Materials</Link>
-            <Link to={`/testlist.html?batch_id=${encodeURIComponent(batch.batch_id)}`}>Tests</Link>
-            <Link to={`/ClassDetails.html?batch_id=${encodeURIComponent(batch.batch_id)}`}>Classes</Link>
-          </div>
-        </article>)}</div> : <p>No accessible batches yet. <Link to="/study_materials.html">Browse courses</Link></p>}
+        {batches.length ? <div className="grid">{batches.map((batch) => {
+          const batchContent = {
+            Materials: { label: "Materials", path: "/materials.html" },
+            Tests: { label: "Tests", path: "/testlist.html" },
+            Classes: { label: "Classes", path: "/ClassDetails.html" }
+          }[batch.batch_for];
+          return <article className="card" key={batch.batch_id}>
+            <h3>{batch.batch_name}</h3><p>{batch.batch_for}</p>
+            {batchContent && <div className="inline-actions">
+              <Link to={`${batchContent.path}?batch_id=${encodeURIComponent(batch.batch_id)}`}>{batchContent.label}</Link>
+            </div>}
+          </article>;
+        })}</div> : <p>No accessible batches yet. <Link to="/study_materials.html">Browse courses</Link></p>}
       </Status>
     </section>
     <section className="panel">
@@ -331,14 +354,15 @@ function BatchItems({ kind }) {
   const location = useLocation();
   const batchId = new URLSearchParams(location.search).get("batch_id");
   const token = localStorage.getItem("token");
+  const requiresStudentAccess = kind !== "materials";
   const endpoint = kind === "materials" ? `/api/materials/batch/${encodeURIComponent(batchId || "")}` : `/api/tests/batch/${encodeURIComponent(batchId || "")}`;
   const result = useResource(() => {
-    if (!token) throw new Error("Sign in to access this batch.");
+    if (requiresStudentAccess && !token) throw new Error("Sign in to access this batch.");
     if (!batchId) throw new Error("A batch_id query parameter is required.");
     return api(endpoint);
-  }, [endpoint, token]);
+  }, [endpoint, token, requiresStudentAccess]);
   const items = kind === "materials" ? normalizeList(result.data, "materials") : normalizeList(result.data, "tests");
-  if (!token) return <Navigate to={STUDENT_LOGIN} replace />;
+  if (requiresStudentAccess && !token) return <Navigate to={STUDENT_LOGIN} replace />;
   return <PageFrame title={kind === "materials" ? "Batch materials" : "Batch tests"}>
     <Status loading={result.loading} error={result.error}>
       {items.length ? <div className="grid">{items.map((item) => <article className="card" key={item.material_id || item.test_id}>
@@ -384,7 +408,6 @@ function ProtectedFile({ url, type }) {
 function MaterialView() {
   const location = useLocation();
   const materialId = new URLSearchParams(location.search).get("material_id");
-  if (!localStorage.getItem("token")) return <Navigate to={STUDENT_LOGIN} replace />;
   return <PageFrame title="Course material">
     {materialId ? <ProtectedFile url={`/api/materials/file/${encodeURIComponent(materialId)}`} type="pdf" /> : <p className="error">A material_id query parameter is required.</p>}
   </PageFrame>;
@@ -419,12 +442,13 @@ function EnrollPage() {
   async function submit(event) {
     event.preventDefault();
     setError(""); setSuccess("");
-    const form = new FormData(event.currentTarget);
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
     form.append("batch_id", batchId);
     try {
       const data = await api("/api/enroll/submit", { method: "POST", body: form });
       setSuccess(data.message || "Enrollment request submitted.");
-      event.currentTarget.reset();
+      formElement.reset();
     } catch (requestError) { setError(messageFrom(requestError)); }
   }
   if (!localStorage.getItem("token")) return <Navigate to={STUDENT_LOGIN} replace />;
@@ -434,11 +458,16 @@ function EnrollPage() {
         <h2>{batch?.batch_name || "Enrollment details"}</h2>
         {batch && <p>{isFree ? "Free access" : `Price: ₹${batch.batch_price}`} · {batch.course || batch.batch_for}</p>}
         <p>Enrollment is linked to your signed-in student account.</p>
+        {!isFree && <section className="payment-qr" aria-label="Payment QR code">
+          <h3>Scan and pay</h3>
+          <img src={paymentQrUrl} alt="Payment QR code for Sana Elumalai" width="260" height="333" />
+          <p>Scan the QR code to pay, then upload your payment proof below.</p>
+        </section>}
         {error && <p className="error" role="alert">{error}</p>}
         {success && <p className="success" role="status">{success}</p>}
         {!isFree && <Field label="Payment proof (JPEG, PNG, or WebP)" name="payment" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" required />}
-        <button disabled={!batch || batchResult.loading}>{isFree ? "Activate free access" : "Submit enrollment"}</button>
-        {success && <Link to="/user_dashboard.html">Go to my dashboard</Link>}
+        <button disabled={!batch || batchResult.loading || Boolean(success)}>{isFree ? "Activate free access" : "Submit enrollment"}</button>
+        {success && <Link className="button" to="/user_dashboard.html">Go to dashboard</Link>}
       </form>
     </Status>
   </PageFrame>;
@@ -483,8 +512,14 @@ function TestPage() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [attemptId, setAttemptId] = useState("");
+  const [visited, setVisited] = useState(() => new Set());
   const submissionLock = useRef(false);
+  const hasStartedRef = useRef(false);
+  const submitTestRef = useRef(null);
+  const attemptIdRef = useRef("");
+  const fullscreenRequestedRef = useRef(false);
+  const fullscreenExitedDuringStartRef = useRef(false);
+  const [submitAfterFullscreenExit, setSubmitAfterFullscreenExit] = useState(false);
   useEffect(() => {
     if (result.data) setRemaining(Number(result.data.test_time || 0) * 60);
   }, [result.data]);
@@ -498,16 +533,55 @@ function TestPage() {
   // submitTest uses the latest state at timer expiration; the timeout is the trigger only.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [started, remaining]);
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      if (!fullscreenRequestedRef.current || document.fullscreenElement) return;
+      fullscreenRequestedRef.current = false;
+      if (hasStartedRef.current) submitTestRef.current?.();
+      else fullscreenExitedDuringStartRef.current = true;
+    };
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", handleFullscreenChange);
+  }, []);
+  useEffect(() => {
+    if (started && submitAfterFullscreenExit) {
+      setSubmitAfterFullscreenExit(false);
+      submitTestRef.current?.();
+    }
+  }, [started, submitAfterFullscreenExit]);
 
   async function startTest() {
     setStarting(true);
     setError("");
+    fullscreenExitedDuringStartRef.current = false;
     try {
+      if (!document.fullscreenElement && !document.documentElement.requestFullscreen) {
+          throw new Error("Fullscreen mode is not available in this browser.");
+      }
+      fullscreenRequestedRef.current = true;
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
       const data = await api("/api/attempts/start", { method: "POST", body: { test_id: testId } });
-      setAttemptId(data.attempt_id);
+      attemptIdRef.current = data.attempt_id;
       setRemaining(Number(result.data?.test_time || 0) * 60);
+      setCurrent(0);
+      setAnswers({});
+      setVisited(new Set([0]));
+      hasStartedRef.current = true;
       setStarted(true);
+      if (fullscreenExitedDuringStartRef.current || !document.fullscreenElement) {
+        fullscreenExitedDuringStartRef.current = false;
+        fullscreenRequestedRef.current = false;
+        setSubmitAfterFullscreenExit(true);
+      }
     } catch (requestError) {
+      fullscreenRequestedRef.current = false;
+      if (document.fullscreenElement && !hasStartedRef.current) {
+        try {
+          await document.exitFullscreen();
+        } catch (fullscreenError) {
+          console.error("Could not exit fullscreen after test start failed:", fullscreenError);
+        }
+      }
       setError(messageFrom(requestError));
     } finally {
       setStarting(false);
@@ -515,7 +589,7 @@ function TestPage() {
   }
 
   async function submitTest() {
-    if (!attemptId) {
+    if (!attemptIdRef.current) {
       setError("This test attempt was not started correctly. Please reload and try again.");
       return;
     }
@@ -523,13 +597,28 @@ function TestPage() {
     submissionLock.current = true;
     setSubmitting(true); setError("");
     try {
-      const data = await api("/api/tests/submit", { method: "POST", body: { test_id: testId, attempt_id: attemptId, answers } });
+      const data = await api("/api/tests/submit", { method: "POST", body: { test_id: testId, attempt_id: attemptIdRef.current, answers } });
+      fullscreenRequestedRef.current = false;
+      if (document.fullscreenElement) {
+        try {
+          await document.exitFullscreen();
+        } catch (fullscreenError) {
+          console.error("Could not exit fullscreen after test submission:", fullscreenError);
+        }
+      }
       navigate(`/results.html?attempt_id=${encodeURIComponent(data.attempt_id)}`, { replace: true });
     } catch (requestError) {
       setError(messageFrom(requestError));
       submissionLock.current = false;
       setSubmitting(false);
     }
+  }
+
+  submitTestRef.current = submitTest;
+
+  function navigateQuestion(index) {
+    setCurrent(index);
+    setVisited((existing) => new Set(existing).add(index));
   }
 
   const question = questions[current];
@@ -549,28 +638,50 @@ function TestPage() {
         <div className="exam-header">
           <span>Question {current + 1} of {questions.length}</span><span className={`timer${remaining < 300 ? " is-low" : ""}`} role="timer">{minutes}:{seconds}</span>
         </div>
-        <h2>{question.question_text}</h2>
-        {question.question_image && <AuthImage testId={testId} filename={question.question_image} alt="Question" />}
-        {["a", "b", "c", "d"].map((letter) => {
-          const value = question[`option_${letter}_text`];
-          const image = question[`option_${letter}_image`];
-          if (!value && !image) return null;
-          const answer = letter.toUpperCase();
-          return <label className="option-row" key={letter}>
-            <input type="radio" name={`question-${question.question_id}`} checked={answers[question.question_id] === answer} onChange={() => setAnswers((existing) => ({ ...existing, [question.question_id]: answer }))} />
-            <span>{answer}. {value}</span>
-            {image && <AuthImage testId={testId} filename={image} alt={`Option ${answer}`} />}
-          </label>;
-        })}
-        <div className="inline-actions">
-          <button disabled={current === 0} onClick={() => setCurrent((index) => index - 1)}>Previous</button>
-          <button disabled={current >= questions.length - 1} onClick={() => setCurrent((index) => index + 1)}>Next</button>
-          <button disabled={submitting} onClick={submitTest}>{submitting ? "Submitting…" : "Submit test"}</button>
+        <div className="exam-layout">
+          <div className="exam-question">
+            <h2>{question.question_text}</h2>
+            {question.question_image && <AuthImage testId={testId} filename={question.question_image} alt="Question" />}
+            {["a", "b", "c", "d"].map((letter) => {
+              const value = question[`option_${letter}_text`];
+              const image = question[`option_${letter}_image`];
+              if (!value && !image) return null;
+              const answer = letter.toUpperCase();
+              return <label className="option-row" key={letter}>
+                <input type="radio" name={`question-${question.question_id}`} checked={answers[question.question_id] === answer} onChange={() => setAnswers((existing) => ({ ...existing, [question.question_id]: answer }))} />
+                <span>{answer}. {value}</span>
+                {image && <AuthImage testId={testId} filename={image} alt={`Option ${answer}`} />}
+              </label>;
+            })}
+            <div className="inline-actions">
+              <button disabled={current === 0} onClick={() => navigateQuestion(current - 1)}>Previous</button>
+              <button disabled={current >= questions.length - 1} onClick={() => navigateQuestion(current + 1)}>Next</button>
+              <button disabled={submitting} onClick={submitTest}>{submitting ? "Submitting…" : "Submit test"}</button>
+            </div>
+          </div>
+          <aside className="question-sidebar" aria-label="Question navigation">
+            <h3>Questions</h3>
+            <div className="question-status-legend" aria-label="Question status legend">
+              <span><i className="unopened" /> Not opened</span>
+              <span><i className="unanswered" /> Unanswered</span>
+              <span><i className="answered" /> Answered</span>
+            </div>
+            <div className="palette">
+              {questions.map((item, index) => {
+                const hasAnswer = Boolean(answers[item.question_id]);
+                const status = hasAnswer ? "answered" : visited.has(index) ? "unanswered" : "unopened";
+                return <button
+                  className={`question-nav-button ${status}${current === index ? " is-current" : ""}`}
+                  type="button"
+                  key={item.question_id}
+                  aria-label={`Go to question ${index + 1}, ${status}`}
+                  aria-current={index === current ? "step" : undefined}
+                  onClick={() => navigateQuestion(index)}
+                >{index + 1}</button>;
+              })}
+            </div>
+          </aside>
         </div>
-        <details className="question-palette">
-          <summary>Questions ({questions.length})</summary>
-          <div className="palette">{questions.map((item, index) => <button key={item.question_id} aria-label={`Go to question ${index + 1}`} aria-current={index === current ? "step" : undefined} onClick={() => setCurrent(index)}>{index + 1}{answers[item.question_id] ? " ✓" : ""}</button>)}</div>
-        </details>
       </section> : <p>No questions were found for this test.</p>}
     </Status>
   </PageFrame>;
@@ -617,8 +728,7 @@ function ResultPage() {
 
 const ADMIN_CARDS = [
   ["Create batch", "/create-batch.html"], ["View enrollment requests", "/view_requests.html"],
-  ["Update enrollment status", "/status_updation.html"], ["Grant access", "/grant_access.html"],
-  ["Revoke access", "/revoke_access.html"], ["Upload study material", "/upload_material.html"],
+  ["Update enrollment status", "/status_updation.html"], ["Upload study material", "/upload_material.html"],
   ["Create test", "/create_test.html"], ["Edit test questions", "/edit_test.html"],
   ["Upload question images", "/image_upload.html"], ["Create online class", "/create_class.html"],
   ["Delete online class", "/delete_class.html"], ["Create notification", "/create_notification.html"],
@@ -778,6 +888,11 @@ function AdminForm({ kind }) {
           class_time: form.get("class_time"), joinclass: form.get("joinclass")
         } });
       } else if (kind === "material") {
+        const file = form.get("file");
+        if (!(file instanceof File) || file.size === 0 || !file.name.toLowerCase().endsWith(".pdf")) {
+          throw new Error("Choose a non-empty PDF file.");
+        }
+        if (file.size > 10 * 1024 * 1024) throw new Error("The PDF must not exceed 10 MB.");
         data = await api("/api/materials/upload", { method: "POST", body: form });
       } else if (kind === "test") {
         const file = form.get("questions_csv");
@@ -833,7 +948,7 @@ function AdminForm({ kind }) {
       {kind === "class" && <>{batchSelect}<Field label="Topic" name="topic" maxLength="255" /><Field label="Class date" name="class_date" type="date" /><Field label="Class time" name="class_time" maxLength="50" /><Field label="Join URL (HTTPS)" name="joinclass" type="url" pattern="https://.*" maxLength="500" /></>}
       {kind === "material" && <>{batchSelect}<Field label="Material name" name="material_name" maxLength="255" />
         <label className="field">Category<select name="material_category" required><option value="Notes">Notes</option><option value="Question Bank">Question Bank</option><option value="Reference">Reference</option></select></label>
-        <Field label="Uploaded by" name="uploaded_by" maxLength="150" /><Field label="PDF file (max 10 MB)" name="file" type="file" accept=".pdf,application/pdf" /></>}
+        <Field label="PDF file (max 10 MB)" name="file" type="file" accept=".pdf,application/pdf" /></>}
       {kind === "test" && <>{batchSelect}<Field label="Test name (max 30 chars)" name="test_name" maxLength="30" /><Field label="Category (max 30 chars)" name="test_category" maxLength="30" /><Field label="Duration in minutes" name="test_time" type="number" min="1" max="600" /><Field label="Question count" name="total_questions" type="number" min="1" max="1000" /><Field label="Question CSV (max 5 MB)" name="questions_csv" type="file" accept=".csv,text/csv" /></>}
       {kind === "notification" && <><Field label="Description" name="description" type="textarea" maxLength="1000" /><Field label="URL (optional)" name="url" type="url" required={false} maxLength="500" /></>}
       {kind === "popup" && <><Field label="Redirect URL (optional)" name="redirect_url" type="url" required={false} maxLength="500" /><Field label="Popup image" name="image" type="file" accept="image/jpeg,image/png,image/webp" /></>}
@@ -976,6 +1091,7 @@ function GrantAccessPage() {
         <label className="field">Payment status<select name="payment_status"><option value="SUCCESS">SUCCESS</option><option value="PENDING">PENDING</option><option value="FAILED">FAILED</option></select></label>
         <label className="field">Paid through<select name="paid_through"><option value="UPI">UPI</option><option value="CARD">Card</option><option value="NET_BANKING">Net banking</option><option value="CASH">Cash</option><option value="FREE">Free</option></select></label>
         <button>Grant access</button>
+        <Link className="button" to="/admin_dashboard.html">Go to dashboard</Link>
       </form>
     </Status>
   </PageFrame>;

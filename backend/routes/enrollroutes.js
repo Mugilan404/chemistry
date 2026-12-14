@@ -6,6 +6,7 @@ const controller = require("../controllers/enrollcontroller");
 const requireRole = require("../middlewares/rolemiddleware");
 
 router.get("/batch/:batchId", auth, requireRole("student"), controller.getBatchById);
+router.get("/my-status", auth, requireRole("student"), controller.getMyEnrollmentStatuses);
 
 router.get(
   "/admin/fetchenroll",

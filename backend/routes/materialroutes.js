@@ -42,7 +42,7 @@ const fileFilter = (req, file, cb) => {
 const upload = multer({
   storage,
   fileFilter,
-  limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 3, fieldSize: 1024, parts: 4 }
+  limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 4, fieldSize: 1024, parts: 5 }
 });
 
 /* ============================
@@ -52,8 +52,8 @@ const upload = multer({
 // 🔐 Upload material (PROTECTED — UNCHANGED)
 router.post("/upload", verifyToken, requireRole("admin"), upload.single("file"), materialController.uploadMaterial);
 
-router.get("/batch/:batchId", verifyToken, materialController.getMaterialsByBatch);
-router.get("/file/:materialId", verifyToken, materialController.getMaterialFile);
+router.get("/batch/:batchId", materialController.getMaterialsByBatch);
+router.get("/file/:materialId", materialController.getMaterialFile);
 
 router.get("/access/:materialId", verifyToken, materialController.checkMaterialAccess);
 

@@ -93,7 +93,10 @@ app.use((error, req, res, next) => {
   }
   if (error instanceof multer.MulterError) {
     const status = error.code === "LIMIT_FILE_SIZE" ? 413 : 400;
-    return res.status(status).json({ success: false, message: "Upload rejected by file limits" });
+    const message = error.code === "LIMIT_FILE_SIZE"
+      ? "The uploaded file exceeds this upload's size limit"
+      : "Upload rejected because the multipart form exceeded its field, part, or file-count limits";
+    return res.status(status).json({ success: false, message });
   }
   if (error.message?.includes("allowed")) {
     return res.status(400).json({ success: false, message: error.message });
