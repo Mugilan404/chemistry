@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <title>Test Result | Elumalai's Chemistry Academy</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <link rel="stylesheet" href="results.css" />
-  <link rel="icon" href="img/logo.png" type="image/x-icon">
+  <link rel="stylesheet" href="base.css" />
+  <link rel="icon" href="img/logo.webp" type="image/webp">
   <!-- Chart.js -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
@@ -119,7 +119,7 @@
 
 <header>
   <div class="logo">
-      <img src="img/logo.png" alt="Logo">
+      <img src="img/logo.webp" width="40" height="40" alt="Logo">
       <span>Elumalai's Chemistry Academy - Test Result</span>
     </div>
 </header>
@@ -182,7 +182,10 @@ if (!attemptId) alert("Invalid attempt");
 /* ================= CONTEXT ================= */
 let testId = "";
 
-async function loadProtectedImage(image, filename) {
+async function loadProtectedImage(image, filename, altText) {
+  image.alt = altText;
+  image.width = 480;
+  image.height = 320;
   const response = await fetch(`/api/questions/assets/${testId}/${encodeURIComponent(filename)}`, {
     headers: { Authorization: "Bearer " + token }
   });
@@ -231,7 +234,7 @@ async function loadResult() {
     if (q.question_image) {
       const image = document.createElement("img");
       image.className = "question-img";
-      loadProtectedImage(image, q.question_image).catch(() => image.remove());
+      loadProtectedImage(image, q.question_image, "Test question").catch(() => image.remove());
       div.appendChild(image);
     }
     ["A", "B", "C", "D"].forEach((letter) => {
@@ -285,7 +288,7 @@ function renderOption(letter, text, image, q) {
   option.append(label, content);
   if (image) {
     const imageElement = document.createElement("img");
-    loadProtectedImage(imageElement, image).catch(() => imageElement.remove());
+    loadProtectedImage(imageElement, image, `Option ${letter} image`).catch(() => imageElement.remove());
     option.appendChild(imageElement);
   }
   return option;
@@ -299,7 +302,10 @@ function buildChart(correct, wrong) {
       labels: ["Correct", "Wrong"],
       datasets: [{
         data: [correct, wrong],
-        backgroundColor: ["#22c55e", "#ef4444"]
+        backgroundColor: [
+          getComputedStyle(document.documentElement).getPropertyValue("--success").trim(),
+          getComputedStyle(document.documentElement).getPropertyValue("--failed").trim()
+        ]
       }]
     },
     options: {

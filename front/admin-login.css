@@ -1,9 +1,8 @@
+@import url("base.css");
 body {
     margin: 0;
     font-family: Arial, sans-serif;
-    background: url('img/bg.jpg') no-repeat center center fixed;
-    background-size: cover;
-}
+    background: var(--page);}
 
 .login-container {
     max-width: 400px;

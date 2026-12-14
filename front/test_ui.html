@@ -44,7 +44,7 @@
     <!-- Question Area -->
     <div class="question-panel">
       <h3 id="questionText"></h3>
-      <img id="questionImage" class="question-img hidden">
+      <img id="questionImage" class="question-img hidden" alt="Test question" width="480" height="320">
       <div class="options" id="options"></div>
 
       <div class="nav-btns">
@@ -56,11 +56,11 @@
     </div>
 
     <!-- Palette -->
-    <aside class="palette">
-      <h4>Questions</h4>
+    <details class="palette">
+      <summary>Questions</summary>
       <div id="qPalette"></div>
       <button class="submit-btn" onclick="submitTest()">Submit Test</button>
-    </aside>
+    </details>
 
   </div>
 </section>
@@ -134,7 +134,8 @@ function imagePath(file) {
   return `/api/questions/assets/${testId}/${encodeURIComponent(file)}`;
 }
 
-async function loadProtectedImage(image, filename) {
+async function loadProtectedImage(image, filename, altText) {
+  image.alt = altText;
   const response = await fetch(imagePath(filename), {
     headers: { Authorization: "Bearer " + token }
   });
@@ -156,7 +157,7 @@ function loadQuestion(i) {
 
   if (q.question_image) {
     questionImage.classList.remove("hidden");
-    loadProtectedImage(questionImage, q.question_image).catch(() => {
+    loadProtectedImage(questionImage, q.question_image, "Test question").catch(() => {
       questionImage.classList.add("hidden");
     });
   } else {
@@ -186,7 +187,9 @@ function loadQuestion(i) {
     if (img) {
       const optionImage = document.createElement("img");
       optionImage.className = "option-img";
-      loadProtectedImage(optionImage, img).catch(() => optionImage.remove());
+      optionImage.width = 480;
+      optionImage.height = 320;
+      loadProtectedImage(optionImage, img, `Option ${k.toUpperCase()} image`).catch(() => optionImage.remove());
       label.appendChild(optionImage);
     }
 
@@ -254,6 +257,7 @@ function startTimer() {
     const min = Math.floor(timeLeft / 60);
     const sec = timeLeft % 60;
     timer.innerText = `${min}:${sec < 10 ? "0" : ""}${sec}`;
+    timer.classList.toggle("is-low", timeLeft < 5 * 60);
 
     if (timeLeft <= 0) {
       clearInterval(timerInterval);

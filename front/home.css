@@ -1,3 +1,4 @@
+@import url("base.css");
 * {
   margin: 0;
   padding: 0;
@@ -6,9 +7,7 @@
 }
 
 body {
-  background: url('img/bg.jpg') no-repeat center center fixed;
-  background-size: cover;
-  color: #973b3b;
+  background: var(--page);color: var(--ink);
   line-height: 1.6;
 }
 

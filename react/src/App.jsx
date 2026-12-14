@@ -1,12 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api, getRoleFromToken } from "./api.js";
+import logoUrl from "../../front/img/logo.webp";
 
 const STUDENT_LOGIN = "/student-login.html";
 const ADMIN_LOGIN = "/admin-login.html";
 
 function messageFrom(error) {
   return error instanceof Error ? error.message : "Something went wrong. Please try again.";
+}
+
+function safeNavigationUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return "";
+  try {
+    const url = new URL(value, window.location.origin);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : "";
+  } catch {
+    return "";
+  }
 }
 
 function useResource(loader, dependencies = []) {
@@ -29,6 +40,17 @@ function useResource(loader, dependencies = []) {
 function PageFrame({ children, title, admin = false }) {
   const location = useLocation();
   const signedIn = Boolean(localStorage.getItem("token"));
+  const [menuOpen, setMenuOpen] = useState(false);
+  const activePath = ({
+    "/materials.html": "/study_materials.html",
+    "/study_materials_view.html": "/study_materials.html",
+    "/materials_view.html": "/study_materials.html",
+    "/testlist.html": "/online_test.html",
+    "/test_ui.html": "/online_test.html",
+    "/results.html": "/online_test.html",
+    "/ClassDetails.html": "/online_class.html",
+    "/classDetails.html": "/online_class.html"
+  })[location.pathname] || location.pathname;
   const links = admin
     ? [["Dashboard", "/admin_dashboard.html"], ["Create batch", "/create-batch.html"], ["Requests", "/view_requests.html"]]
     : [["Home", "/home.html"], ["Study materials", "/study_materials.html"], ["Online tests", "/online_test.html"], ["Online classes", "/online_class.html"]];
@@ -36,17 +58,28 @@ function PageFrame({ children, title, admin = false }) {
     localStorage.removeItem("token");
     localStorage.removeItem("role");
     localStorage.removeItem("loggedIn");
+    localStorage.removeItem("user");
     window.location.assign(admin ? ADMIN_LOGIN : STUDENT_LOGIN);
   };
   return <>
     <header className="topbar">
       <nav className="nav">
-        <Link className="brand" to="/home.html">Elumalai's Chemistry Academy</Link>
-        <div className="nav-links">
-          {links.map(([label, href]) => <Link key={href} to={href} aria-current={location.pathname === href ? "page" : undefined}>{label}</Link>)}
+        <Link className="brand" to="/home.html"><img src={logoUrl} alt="" width="40" height="40" />Elumalai's Chemistry Academy</Link>
+        <button
+          className="menu-toggle"
+          type="button"
+          aria-label={menuOpen ? "Close navigation menu" : "Open navigation menu"}
+          aria-expanded={menuOpen}
+          aria-controls="primary-navigation"
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          <span aria-hidden="true">{menuOpen ? "×" : "☰"}</span>
+        </button>
+        <div className={`nav-links${menuOpen ? " is-open" : ""}`} id="primary-navigation">
+          {links.map(([label, href]) => <Link key={href} to={href} aria-current={activePath === href ? "page" : undefined} onClick={() => setMenuOpen(false)}>{label}</Link>)}
           {signedIn
-            ? <><Link to={admin ? "/admin_dashboard.html" : "/user_dashboard.html"}>{admin ? "Admin panel" : "Dashboard"}</Link><a href={STUDENT_LOGIN} onClick={(event) => { event.preventDefault(); logout(); }}>Logout</a></>
-            : <Link to={STUDENT_LOGIN}>Login</Link>}
+            ? <><Link to={admin ? "/admin_dashboard.html" : "/user_dashboard.html"} aria-current={location.pathname === (admin ? "/admin_dashboard.html" : "/user_dashboard.html") ? "page" : undefined} onClick={() => setMenuOpen(false)}>{admin ? "Admin panel" : "Dashboard"}</Link><a href={STUDENT_LOGIN} onClick={(event) => { event.preventDefault(); setMenuOpen(false); logout(); }}>Logout</a></>
+            : <Link to={STUDENT_LOGIN} aria-current={location.pathname === STUDENT_LOGIN ? "page" : undefined} onClick={() => setMenuOpen(false)}>Login</Link>}
         </div>
       </nav>
     </header>
@@ -157,17 +190,36 @@ function HomePage() {
   const notices = useResource(() => api("/api/notifications/top10"));
   const popup = useResource(() => api("/api/notifications/get-popup"));
   const [hidePopup, setHidePopup] = useState(false);
+  const [popupImageError, setPopupImageError] = useState(false);
   const items = normalizeList(notices.data, "notifications");
+  const popupData = popup.data?.popup;
+  const popupHref = safeNavigationUrl(popupData?.redirect_url);
+  const showPopup = Boolean(popupData?.img_path) && !hidePopup;
+
+  useEffect(() => {
+    if (!showPopup) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setHidePopup(true);
+    };
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [showPopup]);
+
   return <PageFrame>
     <section className="hero">
       <h1>Focused chemistry coaching for TN-TRB aspirants</h1>
       <p>Build strong concepts, practise previous-year questions, and prepare through regular assessments and guided revision.</p>
       <div className="inline-actions"><Link className="button" to="/study_materials.html">Explore materials</Link><Link className="button" to="/online_test.html">Explore tests</Link></div>
     </section>
-    <section className="panel">
+    <section className="panel teaching-approach">
       <h2>Our teaching approach</h2>
-      <div className="grid">
-        {["Concepts from basics to TRB level", "Exam-oriented notes", "Weekly assessments", "Previous-year question analysis", "Repeated revision cycles", "Doubt-clearing sessions"].map((item) => <div className="card" key={item}>{item}</div>)}
+      <div className="grid teaching-approach-grid">
+        {["Concepts from basics to TRB level", "Exam-oriented notes", "Weekly assessments", "Previous-year question analysis", "Repeated revision cycles", "Doubt-clearing sessions"].map((item) => <div className="card teaching-approach-card" key={item}>{item}</div>)}
       </div>
     </section>
     <section className="panel">
@@ -176,10 +228,19 @@ function HomePage() {
         {items.length ? <ul className="notice-list">{items.map((notice, index) => <li key={notice.id || index}>{notice.description}{notice.url && <> · <a href={notice.url} target="_blank" rel="noreferrer">More details</a></>}</li>)}</ul> : <p>No notifications currently.</p>}
       </Status>
     </section>
-    {!hidePopup && popup.data?.popup && <div className="panel" role="dialog" aria-label="Announcement">
-      <button onClick={() => setHidePopup(true)}>Close announcement</button>
-      {popup.data.popup.img_path && <p><img className="question-image" src={popup.data.popup.img_path} alt="Academy announcement" onError={() => setHidePopup(true)} /></p>}
-      {popup.data.popup.redirect_url && <a href={popup.data.popup.redirect_url} rel="noreferrer">Open announcement</a>}
+    {showPopup && <div className="announcement-backdrop">
+      <button className="announcement-scrim" type="button" aria-label="Dismiss announcement backdrop" onClick={() => setHidePopup(true)} />
+      <section className="announcement-dialog" role="dialog" aria-modal="true" aria-labelledby="announcement-title">
+        <div className="announcement-titlebar">
+          <h2 id="announcement-title">Announcement</h2>
+          <button className="announcement-close" type="button" aria-label="Close announcement" autoFocus onClick={() => setHidePopup(true)}>×</button>
+        </div>
+        {popupImageError
+          ? <p className="error" role="alert">The announcement image could not be loaded.</p>
+          : popupHref
+            ? <a className="announcement-image-link" href={popupHref}><img className="announcement-image" src={popupData.img_path} alt="Open academy announcement" width="480" height="320" onError={() => setPopupImageError(true)} /></a>
+            : <img className="announcement-image" src={popupData.img_path} alt="Academy announcement" width="480" height="320" onError={() => setPopupImageError(true)} />}
+      </section>
     </div>}
   </PageFrame>;
 }
@@ -317,7 +378,7 @@ function ProtectedFile({ url, type }) {
   }, [url]);
   if (state.loading) return <p>Loading protected file…</p>;
   if (state.error) return <p className="error" role="alert">{state.error}</p>;
-  return type === "pdf" ? <iframe title="Protected course material" src={state.objectUrl} style={{ width: "100%", height: "75vh", border: 0 }} /> : <img className="question-image" src={state.objectUrl} alt="Protected question image" />;
+  return type === "pdf" ? <iframe title="Protected course material" src={state.objectUrl} style={{ width: "100%", height: "75dvh", border: 0 }} /> : <img className="question-image" src={state.objectUrl} alt="Protected course material preview" width="480" height="320" />;
 }
 
 function MaterialView() {
@@ -401,7 +462,7 @@ function AuthImage({ testId, filename, alt }) {
     }).catch(() => { if (active) setSrc(""); });
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [testId, filename]);
-  return src ? <img className="question-image" src={src} alt={alt} /> : null;
+  return src ? <img className="question-image" src={src} alt={alt} width="480" height="320" /> : null;
 }
 
 function TestPage() {
@@ -478,15 +539,15 @@ function TestPage() {
   return <PageFrame title={result.data?.test_name || "Online test"}>
     <Status loading={result.loading} error={result.error}>
       {error && <p className="error" role="alert">{error}</p>}
-      {!started ? <section className="form-panel">
+      {!started ? <section className="form-panel exam-shell exam-instructions">
         <h2>Test instructions</h2>
         <p>Total questions: {questions.length} · Duration: {result.data?.test_time} minutes</p>
         <ul><li>No negative marking.</li><li>Your answers are submitted to the server when you finish or time expires.</li></ul>
         <label><input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} /> I agree to the instructions.</label>
         <p><button disabled={!agreed || !questions.length || starting} onClick={startTest}>{starting ? "Starting…" : "Start test"}</button></p>
-      </section> : question ? <section className="panel">
-        <div className="inline-actions" style={{ justifyContent: "space-between" }}>
-          <span>Question {current + 1} of {questions.length}</span><span className="timer">{minutes}:{seconds}</span>
+      </section> : question ? <section className="panel exam-shell exam-session">
+        <div className="exam-header">
+          <span>Question {current + 1} of {questions.length}</span><span className={`timer${remaining < 300 ? " is-low" : ""}`} role="timer">{minutes}:{seconds}</span>
         </div>
         <h2>{question.question_text}</h2>
         {question.question_image && <AuthImage testId={testId} filename={question.question_image} alt="Question" />}
@@ -506,8 +567,10 @@ function TestPage() {
           <button disabled={current >= questions.length - 1} onClick={() => setCurrent((index) => index + 1)}>Next</button>
           <button disabled={submitting} onClick={submitTest}>{submitting ? "Submitting…" : "Submit test"}</button>
         </div>
-        <h3>Questions</h3>
-        <div className="palette">{questions.map((item, index) => <button key={item.question_id} aria-label={`Go to question ${index + 1}`} onClick={() => setCurrent(index)}>{index + 1}{answers[item.question_id] ? " ✓" : ""}</button>)}</div>
+        <details className="question-palette">
+          <summary>Questions ({questions.length})</summary>
+          <div className="palette">{questions.map((item, index) => <button key={item.question_id} aria-label={`Go to question ${index + 1}`} aria-current={index === current ? "step" : undefined} onClick={() => setCurrent(index)}>{index + 1}{answers[item.question_id] ? " ✓" : ""}</button>)}</div>
+        </details>
       </section> : <p>No questions were found for this test.</p>}
     </Status>
   </PageFrame>;
@@ -570,6 +633,62 @@ function AdminOnly({ children }) {
   return children;
 }
 
+function StatusBadge({ value }) {
+  const status = String(value || "").toUpperCase();
+  return <span className="status-badge" data-status={["PENDING", "SUCCESS", "FAILED"].includes(status) ? status : ""}>{value || "—"}</span>;
+}
+
+function SearchableTable({ items, columns, label, emptyMessage }) {
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
+  const filteredItems = useMemo(() => {
+    const search = query.trim().toLocaleLowerCase();
+    if (!search) return items;
+    return items.filter((item) => columns.some((column) => {
+      const value = column.searchValue ? column.searchValue(item) : item[column.key];
+      return String(value ?? "").toLocaleLowerCase().includes(search);
+    }));
+  }, [columns, items, query]);
+  const pageCount = Math.max(1, Math.ceil(filteredItems.length / pageSize));
+  const visibleItems = filteredItems.slice((page - 1) * pageSize, page * pageSize);
+
+  return <>
+    <div className="admin-table-tools">
+      <label className="search-field">{label} search
+        <input type="search" value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} />
+      </label>
+      <span className="muted" role="status">{filteredItems.length} result{filteredItems.length === 1 ? "" : "s"}</span>
+    </div>
+    {visibleItems.length ? <div className="table-wrap">
+      <table>
+        <thead><tr>{columns.map((column) => <th key={column.key}>{column.label}</th>)}</tr></thead>
+        <tbody>{visibleItems.map((item, index) => <tr key={item.enroll_id || item.batch_id || item.id || item.notification_id || index}>
+          {columns.map((column) => <td key={column.key}>{column.render ? column.render(item) : item[column.key] || "—"}</td>)}
+        </tr>)}</tbody>
+      </table>
+    </div> : <p className="empty-state">{query ? "No matching records." : emptyMessage}</p>}
+    <nav className="pagination" aria-label={`${label} table pagination`}>
+      <span className="muted">Page {page} of {pageCount}</span>
+      <div className="pagination-controls">
+        <button type="button" disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>Previous</button>
+        <button type="button" disabled={page >= pageCount} onClick={() => setPage((current) => Math.min(pageCount, current + 1))}>Next</button>
+      </div>
+    </nav>
+  </>;
+}
+
+function AdminSidebar() {
+  const location = useLocation();
+  return <aside className="admin-sidebar">
+    <h2>Admin workspace</h2>
+    <nav aria-label="Administrator sections">
+      <Link to="/admin_dashboard.html" aria-current={location.pathname === "/admin_dashboard.html" ? "page" : undefined}>Overview</Link>
+      {ADMIN_CARDS.map(([label, href]) => <Link key={href} to={href} aria-current={location.pathname === href ? "page" : undefined}>{label}</Link>)}
+    </nav>
+  </aside>;
+}
+
 function AdminDashboard() {
   const batchesResult = useResource(() => api("/api/batch"));
   const requestsResult = useResource(() => api("/api/enroll/admin/requests"));
@@ -578,14 +697,42 @@ function AdminDashboard() {
     : normalizeList(batchesResult.data, "data");
   const requests = normalizeList(requestsResult.data, "data");
   return <PageFrame admin title="Admin dashboard">
-    <section className="metric-grid" aria-label="Academy overview">
-      <article className="metric-card"><span>All batches</span><strong>{batchesResult.loading ? "…" : batchesResult.error ? "—" : batches.length}</strong></article>
-      <article className="metric-card"><span>Pending enrollments</span><strong>{requestsResult.loading ? "…" : requestsResult.error ? "—" : requests.length}</strong></article>
-      <article className="metric-card"><span>Published courses</span><strong>{batchesResult.loading ? "…" : batchesResult.error ? "—" : batches.filter((batch) => batch.status === "published").length}</strong></article>
-    </section>
-    {(batchesResult.error || requestsResult.error) && <p className="error" role="alert">{batchesResult.error || requestsResult.error}</p>}
-    <div className="section-heading"><div><p className="eyebrow">ACADEMY OPERATIONS</p><h2>Manage your learning platform</h2></div><Link className="button" to="/create-batch.html">Create a batch</Link></div>
-    <div className="grid">{ADMIN_CARDS.map(([label, href]) => <article className="card" key={href}><h2>{label}</h2><Link className="button" to={href}>Open</Link></article>)}</div>
+    <div className="admin-dashboard">
+      <AdminSidebar />
+      <div className="admin-content">
+        <section className="metric-grid" aria-label="Academy overview">
+          <article className="metric-card"><span>All batches</span><strong>{batchesResult.loading ? "…" : batchesResult.error ? "—" : batches.length}</strong></article>
+          <article className="metric-card"><span>Pending enrollments</span><strong>{requestsResult.loading ? "…" : requestsResult.error ? "—" : requests.length}</strong></article>
+          <article className="metric-card"><span>Published courses</span><strong>{batchesResult.loading ? "…" : batchesResult.error ? "—" : batches.filter((batch) => batch.status === "published").length}</strong></article>
+        </section>
+        {(batchesResult.error || requestsResult.error) && <p className="error" role="alert">{batchesResult.error || requestsResult.error}</p>}
+        <div className="section-heading"><div><p className="eyebrow">ACADEMY OPERATIONS</p><h2>Manage your learning platform</h2></div><Link className="button" to="/create-batch.html">Create a batch</Link></div>
+        <section className="panel">
+          <h2>Enrollment requests</h2>
+          <Status loading={requestsResult.loading} error={requestsResult.error}>
+            <SearchableTable label="Enrollment" items={requests} emptyMessage="No pending enrollment requests." columns={[
+              { key: "username", label: "Student", searchValue: (item) => item.username || item.name },
+              { key: "email", label: "Email" },
+              { key: "batch_name", label: "Batch" },
+              { key: "payment_status", label: "Payment", render: (item) => <StatusBadge value={item.payment_status || "PENDING"} /> },
+              { key: "action", label: "Action", render: (item) => <Link to={`/grant_access.html?enroll_id=${encodeURIComponent(item.enroll_id)}`}>Review</Link> }
+            ]} />
+          </Status>
+        </section>
+        <section className="panel">
+          <h2>Recent batches</h2>
+          <Status loading={batchesResult.loading} error={batchesResult.error}>
+            <SearchableTable label="Batch" items={batches} emptyMessage="No batches have been created." columns={[
+              { key: "batch_name", label: "Batch" },
+              { key: "course", label: "Course", searchValue: (item) => item.course || item.batch_for },
+              { key: "batch_for", label: "Type" },
+              { key: "status", label: "Status" },
+              { key: "batch_price", label: "Price", render: (item) => Number(item.is_free) === 1 ? "Free" : `₹${item.batch_price}` }
+            ]} />
+          </Status>
+        </section>
+      </div>
+    </div>
   </PageFrame>;
 }
 
@@ -614,7 +761,8 @@ function AdminForm({ kind }) {
   const title = titles[kind] || "Administrator tool";
   async function submit(event) {
     event.preventDefault(); setError(""); setSuccess(""); setBusy(true);
-    const form = new FormData(event.currentTarget);
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
     try {
       let data;
       if (kind === "batch") {
@@ -659,7 +807,7 @@ function AdminForm({ kind }) {
         data = await api("/api/questions/upload-images", { method: "POST", body: form });
       }
       setSuccess(data?.message || "Completed successfully.");
-      event.currentTarget.reset();
+      formElement.reset();
     } catch (requestError) { setError(messageFrom(requestError)); }
     finally { setBusy(false); }
   }
@@ -759,21 +907,40 @@ function AdminDataPage({ kind }) {
   return <PageFrame admin title={title}>
     {error && <p className="error" role="alert">{error}</p>}
     <Status loading={result.loading} error={result.error}>
-      {items.length ? <div className="table-wrap"><table><thead><tr><th>Name</th><th>Email / details</th><th>Batch / status</th><th>Action</th></tr></thead><tbody>
-        {items.map((item, index) => <tr key={item.enroll_id || item.id || item.notification_id || index}>
-          <td>{item.name || item.username || item.description || item.batch_name}</td>
-          <td>{item.user_email || item.email || item.url || item.batch_for}</td>
-          <td>{item.batch_name || item.enroll_status || item.status}</td>
-          <td>{kind === "requests"
+      <SearchableTable label={title} items={items} emptyMessage="No records found." columns={[
+        {
+          key: "name",
+          label: "Name",
+          searchValue: (item) => item.name || item.username || item.description || item.batch_name,
+          render: (item) => item.name || item.username || item.description || item.batch_name || "—"
+        },
+        {
+          key: "details",
+          label: "Email / details",
+          searchValue: (item) => item.user_email || item.email || item.url || item.batch_for,
+          render: (item) => item.user_email || item.email || item.url || item.batch_for || "—"
+        },
+        {
+          key: "status",
+          label: "Batch / status",
+          searchValue: (item) => item.batch_name || item.enroll_status || item.status,
+          render: (item) => item.payment_status
+            ? <><span>{item.batch_name || "—"}</span><br /><StatusBadge value={item.payment_status} /></>
+            : item.batch_name || item.enroll_status || item.status || "—"
+        },
+        {
+          key: "action",
+          label: "Action",
+          render: (item) => kind === "requests"
             ? <Link to={`/grant_access.html?enroll_id=${encodeURIComponent(item.enroll_id)}`}>Review / grant access</Link>
             : kind === "enrollments" ? <form onSubmit={(event) => updateStatus(event, item)}>
-              <select name="enroll_status" defaultValue={item.enroll_status}><option value="enrolled">Enrolled</option><option value="granted access">Test access given</option><option value="sent material">Material sent</option></select>{" "}
+              <select name="enroll_status" defaultValue={item.enroll_status} aria-label={`Status for enrollment ${item.enroll_id}`}><option value="enrolled">Enrolled</option><option value="granted access">Access granted</option><option value="sent material">Material sent</option></select>{" "}
               <button disabled={working === String(item.enroll_id)}>Update</button>
             </form>
               : kind === "notifications" ? <button disabled={working === String(item.id || item.notification_id)} onClick={() => removeNotification(item.id || item.notification_id)}>Delete</button>
-                : <span>{item.batch_id}</span>}</td>
-        </tr>)}
-      </tbody></table></div> : <p>No records found.</p>}
+                : <span>{item.batch_id}</span>
+        }
+      ]} />
     </Status>
     <div className="inline-actions"><Link className="button" to="/admin_dashboard.html">Admin dashboard</Link>
       {kind === "batches" && <button onClick={() => navigate("/create-batch.html")}>Create batch</button>}</div>
@@ -935,7 +1102,9 @@ function PublicNotifications() {
   const result = useResource(() => api("/api/notifications"));
   const notifications = normalizeList(result.data, "notifications");
   return <PageFrame title="Notifications"><Status loading={result.loading} error={result.error}>
-    {notifications.map((item, index) => <article className="panel" key={item.id || item.notification_id || index}><p>{item.description}</p>{item.url && <a href={item.url} rel="noreferrer">{item.url}</a>}</article>)}
+    {notifications.length
+      ? notifications.map((item, index) => <article className="panel" key={item.id || item.notification_id || index}><p>{item.description}</p>{item.url && <a href={item.url} rel="noreferrer">{item.url}</a>}</article>)
+      : <p className="empty-state">No notifications are available.</p>}
   </Status></PageFrame>;
 }
 

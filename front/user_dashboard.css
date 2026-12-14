@@ -1,3 +1,4 @@
+@import url("base.css");
 /* RESET */
 * {
   margin: 0;
@@ -8,9 +9,7 @@
 /* BODY */
 body {
   font-family: Arial, sans-serif;
-  background: url("img/bg.jpg") no-repeat center center fixed;
-  background-size: cover;
-  color: #333;
+  background: var(--page);color: #333;
 }
 /* Notification Bar */
 .notification-bar {

@@ -1,160 +1,188 @@
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-  font-family: Arial, sans-serif;
-}
+@import url("base.css");
 
 .hidden {
   display: none;
 }
 
-/* ================= Instructions Page ================= */
 .instruction-page {
-  height: 100vh;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  background: #f5f6fa;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: var(--page);
 }
 
 .instruction-box {
-  width: 480px;
-  background: #fff;
-  padding: 30px;
-  border-radius: 10px;
+  width: min(480px, 92vw);
+  padding: clamp(1.25rem, 5vw, 2rem);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  box-shadow: var(--shadow);
 }
 
 .instruction-box h2 {
-  margin-bottom: 15px;
+  margin-top: 0;
 }
 
 .instruction-box ul {
-  margin-left: 20px;
-  margin-bottom: 15px;
+  margin: 0 0 1rem;
+  padding-left: 1.25rem;
 }
 
 .agree {
-  display: block;
-  margin: 15px 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  margin: 1rem 0;
 }
 
-#startBtn {
-  width: 100%;
-  padding: 12px;
-  background: #007bff;
-  color: #fff;
-  border: none;
-  border-radius: 6px;
-}
-
-#startBtn:disabled {
-  background: #aaa;
-}
-
-/* ================= Test UI ================= */
 .test-ui {
-  height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
 }
 
-/* Header */
 .test-header {
-  background: #1e272e;
-  color: #fff;
-  padding: 15px 25px;
+  position: sticky;
+  z-index: 2;
+  top: 0;
   display: flex;
   justify-content: space-between;
+  gap: 1rem;
+  padding: .8rem 1rem;
+  color: var(--surface);
+  background: var(--brand);
 }
 
 .timer {
-  background: #e84118;
-  padding: 6px 12px;
-  border-radius: 6px;
+  color: var(--surface);
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
 }
 
-/* Body */
+.timer.is-low {
+  color: var(--failed);
+  background: var(--surface);
+  border-radius: .4rem;
+  padding: 0 .4rem;
+}
+
 .test-body {
+  width: min(1240px, 100%);
   flex: 1;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 1rem;
+  margin: 0 auto;
+  padding: 1rem;
 }
 
-/* Question Panel */
-.question-panel {
-  flex: 3;
-  padding: 30px;
-  background: #fff;
+.question-panel,
+.palette {
+  min-width: 0;
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: .85rem;
+}
+
+.question-panel h3 {
+  overflow-wrap: anywhere;
+}
+
+.question-img,
+.option-img {
+  width: min(100%, 480px);
+  height: auto;
+  max-height: 320px;
+  object-fit: contain;
 }
 
 .options label {
-  display: block;
-  margin: 12px 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+  margin: .6rem 0;
+  padding: .7rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
 }
 
 .nav-btns {
-  margin-top: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .55rem;
+  margin-top: 1.25rem;
 }
-
-.nav-btns button {
-  padding: 8px 16px;
-  margin-right: 10px;
-}
-
-/* ================= QUESTION PALETTE ================= */
 
 .palette {
-  width: 220px;
-  padding: 10px;
-  border-left: 1px solid #ccc;
+  align-self: start;
+}
+
+.palette summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 #qPalette {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 8px;
-  margin-top: 10px;
+  grid-template-columns: repeat(5, minmax(44px, 1fr));
+  gap: .45rem;
+  margin: .75rem 0;
 }
 
 #qPalette button {
-  width: 38px;
-  height: 38px;
-  border-radius: 6px;
-  border: 1px solid #888;
-  background: #fff;          /* ⚪ Not visited */
-  cursor: pointer;
-  font-weight: bold;
+  min-width: 44px;
+  min-height: 44px;
+  padding: .35rem;
+  color: var(--ink);
+  background: var(--page);
+  border-color: var(--line);
 }
 
-/* 🔵 Current Question */
 #qPalette button.active {
-  background: #2196f3;
-  color: #fff;
+  border: 2px solid var(--brand);
 }
 
-/* 🟢 Saved & Answered */
 #qPalette button.answered {
-  background: #4caf50;
-  color: #fff;
+  border-color: var(--success);
 }
 
-/* 🟣 Marked for Review */
 #qPalette button.review {
-  background: #9c27b0;
-  color: #fff;
-}
-
-/* 🔴 Seen but Not Answered */
-#qPalette button.seen {
-  background: #f44336;
-  color: #fff;
+  border-color: var(--pending);
 }
 
 .submit-btn {
   width: 100%;
-  padding: 12px;
-  background: #e84118;
-  color: #fff;
-  border: none;
-  border-radius: 6px;
+}
+
+@media (max-width: 760px) {
+  .test-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .palette {
+    order: 2;
+  }
+}
+
+@media (max-width: 480px) {
+  .test-body {
+    padding: .65rem;
+  }
+
+  .question-panel,
+  .palette {
+    padding: .8rem;
+  }
+
+  .nav-btns button {
+    flex: 1 1 42%;
+  }
 }
