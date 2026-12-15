@@ -1,3 +1,5 @@
 ALTER TABLE Materials
-  ADD COLUMN material_key VARCHAR(512) NULL,
+  ADD COLUMN material_key VARCHAR(512) NULL;
+
+ALTER TABLE Materials
   MODIFY COLUMN material_path VARCHAR(255) NULL;
