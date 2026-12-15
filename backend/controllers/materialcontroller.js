@@ -63,6 +63,7 @@ async function deleteMaterialObject(key) {
 ===================================== */
 exports.uploadMaterial = async (req, res) => {
   let uploadedKey;
+  let stage = "validating upload";
   try {
     if (!(await validatePdf(req, res))) return;
 
@@ -78,6 +79,7 @@ exports.uploadMaterial = async (req, res) => {
       });
     }
 
+    stage = "checking batch";
     const [batches] = await db.execute(
       "SELECT batch_id FROM batch WHERE batch_id = ? AND batch_for = 'Materials'",
       [batch_id]
@@ -86,9 +88,18 @@ exports.uploadMaterial = async (req, res) => {
       return res.status(404).json({ success: false, message: "Batch not found" });
     }
 
+    stage = "configuring R2";
+    const { client, bucket } = getR2Config();
     uploadedKey = createMaterialKey(req.file.originalname);
-    await putMaterialObject(req.file, uploadedKey);
+    stage = "uploading to R2";
+    await client.send(new PutObjectCommand({
+      Bucket: bucket,
+      Key: uploadedKey,
+      Body: req.file.buffer,
+      ContentType: "application/pdf"
+    }));
 
+    stage = "saving material record";
     const [result] = await db.execute(
       `INSERT INTO Materials
        (batch_id, material_name, material_category, material_path, material_key, uploaded_by)
@@ -108,13 +119,34 @@ exports.uploadMaterial = async (req, res) => {
       material_id: result.insertId
     });
   } catch (error) {
-    console.error("Upload Material Error:", error);
+    console.error(`Upload Material Error during ${stage}:`, error);
     if (uploadedKey) {
       try {
         await deleteMaterialObject(uploadedKey);
       } catch (cleanupError) {
         console.error("Material upload cleanup error:", cleanupError);
       }
+    }
+    if (error.code === "R2_CONFIG_MISSING") {
+      return res.status(503).json({
+        success: false,
+        message: "Material storage is not configured. Set the four R2 environment variables in Render."
+      });
+    }
+    if (
+      stage === "saving material record" &&
+      ["ER_BAD_FIELD_ERROR", "ER_NO_DEFAULT_FOR_FIELD"].includes(error.code)
+    ) {
+      return res.status(503).json({
+        success: false,
+        message: "The material storage database migration is missing. Apply 20261215_material_r2.sql."
+      });
+    }
+    if (stage === "uploading to R2") {
+      return res.status(502).json({
+        success: false,
+        message: "Cloudflare R2 upload failed. Check the R2 account ID, credentials, bucket name, and write permissions."
+      });
     }
     return res.status(500).json({
       success: false,

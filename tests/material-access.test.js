@@ -69,6 +69,85 @@ test("legacy local material files return a re-upload message", async () => {
   }
 });
 
+test("material uploads report missing R2 environment variables clearly", async () => {
+  const originalExecute = db.execute;
+  const originalEnv = {
+    R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID,
+    R2_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID,
+    R2_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY,
+    R2_BUCKET: process.env.R2_BUCKET
+  };
+  Object.keys(originalEnv).forEach((key) => delete process.env[key]);
+  db.execute = async () => [[{ batch_id: 12 }]];
+
+  try {
+    const response = createResponse();
+    await materialController.uploadMaterial({
+      file: {
+        buffer: Buffer.from("%PDF-1.7"),
+        mimetype: "application/pdf",
+        originalname: "Notes.pdf"
+      },
+      body: { batch_id: "12", material_name: "Notes", material_category: "Organic" },
+      user: { user_id: 7 }
+    }, response);
+    assert.equal(response.statusCode, 503);
+    assert.match(response.payload.message, /R2 environment variables/);
+  } finally {
+    db.execute = originalExecute;
+    Object.entries(originalEnv).forEach(([key, value]) => {
+      if (value !== undefined) process.env[key] = value;
+    });
+  }
+});
+
+test("material uploads report when the R2 database migration is missing", async () => {
+  const originalExecute = db.execute;
+  const originalSend = S3Client.prototype.send;
+  const originalEnv = {
+    R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID,
+    R2_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID,
+    R2_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY,
+    R2_BUCKET: process.env.R2_BUCKET
+  };
+  process.env.R2_ACCOUNT_ID = "test-account";
+  process.env.R2_ACCESS_KEY_ID = "test-access-key";
+  process.env.R2_SECRET_ACCESS_KEY = "test-secret-key";
+  process.env.R2_BUCKET = "test-bucket";
+  let insertAttempted = false;
+  db.execute = async (sql) => {
+    if (/SELECT batch_id/.test(sql)) return [[{ batch_id: 12 }]];
+    insertAttempted = true;
+    const error = new Error("Unknown column material_key");
+    error.code = "ER_BAD_FIELD_ERROR";
+    throw error;
+  };
+  S3Client.prototype.send = async () => ({});
+
+  try {
+    const response = createResponse();
+    await materialController.uploadMaterial({
+      file: {
+        buffer: Buffer.from("%PDF-1.7"),
+        mimetype: "application/pdf",
+        originalname: "Notes.pdf"
+      },
+      body: { batch_id: "12", material_name: "Notes", material_category: "Organic" },
+      user: { user_id: 7 }
+    }, response);
+    assert.equal(insertAttempted, true);
+    assert.equal(response.statusCode, 503);
+    assert.match(response.payload.message, /database migration is missing/);
+  } finally {
+    db.execute = originalExecute;
+    S3Client.prototype.send = originalSend;
+    Object.entries(originalEnv).forEach(([key, value]) => {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    });
+  }
+});
+
 test("missing R2 material objects return a clear re-upload response", async () => {
   const originalExecute = db.execute;
   const originalSend = S3Client.prototype.send;
