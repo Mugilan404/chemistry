@@ -6,10 +6,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
   <link rel="icon" href="img/logo.webp" />
-  <link rel="stylesheet" href="materials_view.css" />
+  <link rel="stylesheet" href="materials_view.css?v=2" />
 
   <!-- PDF.js -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js?v=2"></script>
 
   <style>
     .pdf-container {
@@ -146,7 +146,14 @@ if (!materialId) {
   statusMessage.textContent = "Invalid material.";
   throw new Error("Material ID missing");
 }
-if (!token) window.location.href = "student-login.html";
+if (!token) window.location.replace("student-login.html");
+
+function redirectToLogin() {
+  localStorage.removeItem("token");
+  localStorage.removeItem("loggedIn");
+  localStorage.removeItem("user");
+  window.location.replace("student-login.html");
+}
 /* =============================
    AUTH LINK TOGGLE
 ============================= */
@@ -172,7 +179,19 @@ async function checkAccess() {
       headers: token ? { Authorization: "Bearer " + token } : {}
     });
 
-    const data = await res.json();
+    const responseBody = await res.text();
+    let data = {};
+    try {
+      data = responseBody ? JSON.parse(responseBody) : {};
+    } catch {
+      data = { message: responseBody };
+    }
+
+    if (res.status === 401) {
+      console.error("Material access request failed", { status: res.status, body: responseBody });
+      redirectToLogin();
+      return;
+    }
 
     if (res.status === 403) {
       const warning = document.createElement("div");
@@ -188,6 +207,7 @@ async function checkAccess() {
       return;
     }
     if (!res.ok || !data.success) {
+      console.error("Material access request failed", { status: res.status, body: responseBody });
       statusMessage.textContent = data.message || "Unable to load material.";
       return;
     }
@@ -205,12 +225,35 @@ async function checkAccess() {
 ============================= */
 async function loadPDF() {
   pdfjsLib.GlobalWorkerOptions.workerSrc =
-    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js?v=2";
 
-  const pdf = await pdfjsLib.getDocument({
-    url: `/api/materials/${encodeURIComponent(materialId)}/file`,
-    httpHeaders: { Authorization: "Bearer " + token }
-  }).promise;
+  const pdfUrl = `/api/materials/${encodeURIComponent(materialId)}/file?v=2`;
+  const response = await fetch(pdfUrl, {
+    headers: { Authorization: "Bearer " + token },
+    cache: "no-store",
+    redirect: "error"
+  });
+
+  if (response.status === 401 || response.status === 403 || !response.ok) {
+    const responseBody = await response.text();
+    console.error("PDF request failed", { status: response.status, body: responseBody });
+
+    if (response.status === 401 || response.status === 403) {
+      redirectToLogin();
+      return;
+    }
+
+    let message = `Unable to load PDF (HTTP ${response.status}).`;
+    try {
+      message = JSON.parse(responseBody).message || message;
+    } catch {
+      if (responseBody) message = responseBody;
+    }
+    throw new Error(message);
+  }
+
+  const data = await response.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data }).promise;
   const states = [];
   statusMessage.textContent = "PDF loaded. Pages will render as you scroll.";
   pageIndicator.hidden = false;
@@ -336,7 +379,7 @@ async function loadPDF() {
   window.addEventListener("orientationchange", onResize);
 }
 
-checkAccess();
+if (token && materialId) checkAccess();
 </script>
 
 </body>
