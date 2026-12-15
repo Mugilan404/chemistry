@@ -7,11 +7,11 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   root,
+  envDir: path.resolve(root, ".."),
   plugins: [react()],
   server: {
     proxy: {
-      "/api": "http://localhost:3000",
-      "/uploads": "http://localhost:3000"
+      "/api": "http://localhost:3000"
     }
   },
   build: {

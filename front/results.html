@@ -179,14 +179,11 @@ const params = new URLSearchParams(window.location.search);
 const attemptId = params.get("attempt_id");
 if (!attemptId) alert("Invalid attempt");
 
-/* ================= CONTEXT ================= */
-let testId = "";
-
 async function loadProtectedImage(image, filename, altText) {
   image.alt = altText;
   image.width = 480;
   image.height = 320;
-  const response = await fetch(`/api/questions/assets/${testId}/${encodeURIComponent(filename)}`, {
+  const response = await fetch(filename, {
     headers: { Authorization: "Bearer " + token }
   });
   if (!response.ok) throw new Error("Unable to load question image");
@@ -206,9 +203,6 @@ async function loadResult() {
   }
 
   const r = data.result;
-
-  /* 🔥 normalize folder names */
-  testId = r.test_id;
 
   document.getElementById("testName").innerText = r.test_name;
   document.getElementById("totalQ").innerText = r.total_questions;

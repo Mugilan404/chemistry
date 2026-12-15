@@ -1,3 +1,10 @@
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
+
+export function apiUrl(path) {
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
 export async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
   const token = localStorage.getItem("token");
@@ -9,7 +16,7 @@ export async function api(path, options = {}) {
     body = JSON.stringify(body);
   }
 
-  const response = await fetch(path, { ...options, headers, body });
+  const response = await fetch(apiUrl(path), { ...options, headers, body });
   const contentType = response.headers.get("content-type") || "";
   const data = contentType.includes("application/json") ? await response.json() : null;
   if (!response.ok || data?.success === false) {

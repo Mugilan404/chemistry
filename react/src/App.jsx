@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { api, getRoleFromToken } from "./api.js";
+import { api, apiUrl, getRoleFromToken } from "./api.js";
 import logoUrl from "../../front/img/logo.webp";
 import paymentQrUrl from "../../front/img/qr.jpeg";
 
@@ -378,13 +378,13 @@ function BatchItems({ kind }) {
   </PageFrame>;
 }
 
-function ProtectedFile({ url, type }) {
+function ProtectedFile({ url }) {
   const [state, setState] = useState({ loading: true, error: "", objectUrl: "" });
   useEffect(() => {
     let active = true;
     let objectUrl = "";
     const token = localStorage.getItem("token");
-    fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(async (response) => {
+    fetch(apiUrl(url), { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(async (response) => {
       if (!response.ok) {
         let detail = "";
         try { detail = (await response.json()).message || ""; } catch { /* Response may be a file error. */ }
@@ -402,14 +402,145 @@ function ProtectedFile({ url, type }) {
   }, [url]);
   if (state.loading) return <p>Loading protected file…</p>;
   if (state.error) return <p className="error" role="alert">{state.error}</p>;
-  return type === "pdf" ? <iframe title="Protected course material" src={state.objectUrl} style={{ width: "100%", height: "75dvh", border: 0 }} /> : <img className="question-image" src={state.objectUrl} alt="Protected course material preview" width="480" height="320" />;
+  return <img className="question-image" src={state.objectUrl} alt="Protected course material preview" width="480" height="320" />;
+}
+
+function PdfPage({ document, pageNumber }) {
+  const [visible, setVisible] = useState(false);
+  const [aspectRatio, setAspectRatio] = useState("0.707");
+  const pageRef = useRef(null);
+  const canvasRef = useRef(null);
+
+  useEffect(() => {
+    const element = pageRef.current;
+    if (!element) return undefined;
+    if (!("IntersectionObserver" in window)) {
+      setVisible(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "400px 0px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return undefined;
+    let active = true;
+    let renderTask;
+    let timeout;
+    const canvas = canvasRef.current;
+    const render = async () => {
+      try {
+        const page = await document.getPage(pageNumber);
+        if (!active || !canvas) return;
+        const baseViewport = page.getViewport({ scale: 1 });
+        setAspectRatio(`${baseViewport.width} / ${baseViewport.height}`);
+        const width = pageRef.current?.clientWidth || baseViewport.width;
+        const viewport = page.getViewport({ scale: width / baseViewport.width });
+        const outputScale = Math.min(window.devicePixelRatio || 1, 2);
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Canvas rendering is unavailable");
+        canvas.width = Math.ceil(viewport.width * outputScale);
+        canvas.height = Math.ceil(viewport.height * outputScale);
+        renderTask = page.render({
+          canvasContext: context,
+          viewport,
+          transform: outputScale === 1 ? null : [outputScale, 0, 0, outputScale, 0, 0]
+        });
+        await renderTask.promise;
+      } catch (error) {
+        if (active && error.name !== "RenderingCancelledException") {
+          console.error(`PDF page ${pageNumber} failed to render`, error);
+        }
+      }
+    };
+    const onResize = () => {
+      window.clearTimeout(timeout);
+      if (renderTask) renderTask.cancel();
+      timeout = window.setTimeout(render, 100);
+    };
+    canvas?.addEventListener("contextmenu", (event) => event.preventDefault());
+    render();
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+      if (renderTask) renderTask.cancel();
+    };
+  }, [document, pageNumber, visible]);
+
+  return <section className="panel pdf-page" ref={pageRef} style={{ aspectRatio }}>
+    <p className="muted">Page {pageNumber} of {document.numPages}</p>
+    <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "auto" }} />
+  </section>;
+}
+
+function PdfViewer({ url }) {
+  const [state, setState] = useState({ loading: true, error: "", document: null });
+  useEffect(() => {
+    let active = true;
+    let pdf;
+    async function load() {
+      try {
+        const token = localStorage.getItem("token");
+        const response = await fetch(apiUrl(url), {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+        if (!response.ok) {
+          const body = await response.text();
+          console.error("PDF request failed", { status: response.status, body });
+          if (response.status === 401 || response.status === 403) {
+            window.location.replace(STUDENT_LOGIN);
+            return;
+          }
+          let message = `Unable to load PDF (HTTP ${response.status})`;
+          try {
+            message = JSON.parse(body).message || message;
+          } catch {
+            if (body) message = body;
+          }
+          throw new Error(message);
+        }
+        const pdfjsLib = window.pdfjsLib;
+        if (!pdfjsLib) throw new Error("The PDF viewer library could not be loaded.");
+        pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+        const data = await response.arrayBuffer();
+        pdf = await pdfjsLib.getDocument({ data }).promise;
+        if (active) setState({ loading: false, error: "", document: pdf });
+      } catch (error) {
+        console.error("PDF load failed", error);
+        if (active) setState({ loading: false, error: messageFrom(error), document: null });
+      }
+    }
+    load();
+    return () => {
+      active = false;
+      if (pdf) pdf.destroy();
+    };
+  }, [url]);
+
+  if (state.loading) return <p role="status">Loading PDF…</p>;
+  if (state.error) return <p className="error" role="alert">{state.error}</p>;
+  return <div className="pdf-pages">
+    {Array.from({ length: state.document.numPages }, (_, index) =>
+      <PdfPage key={index + 1} document={state.document} pageNumber={index + 1} />
+    )}
+  </div>;
 }
 
 function MaterialView() {
   const location = useLocation();
   const materialId = new URLSearchParams(location.search).get("material_id");
   return <PageFrame title="Course material">
-    {materialId ? <ProtectedFile url={`/api/materials/file/${encodeURIComponent(materialId)}`} type="pdf" /> : <p className="error">A material_id query parameter is required.</p>}
+    {materialId ? <PdfViewer url={`/api/materials/file/${encodeURIComponent(materialId)}`} /> : <p className="error">A material_id query parameter is required.</p>}
   </PageFrame>;
 }
 
@@ -473,13 +604,13 @@ function EnrollPage() {
   </PageFrame>;
 }
 
-function AuthImage({ testId, filename, alt }) {
+function AuthImage({ url, alt }) {
   const [src, setSrc] = useState("");
   useEffect(() => {
     let active = true;
     let objectUrl = "";
     const token = localStorage.getItem("token");
-    fetch(`/api/questions/assets/${encodeURIComponent(testId)}/${encodeURIComponent(filename)}`, {
+    fetch(apiUrl(url), {
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     }).then((response) => {
       if (!response.ok) throw new Error(`Image request failed (${response.status})`);
@@ -490,7 +621,7 @@ function AuthImage({ testId, filename, alt }) {
       setSrc(objectUrl);
     }).catch(() => { if (active) setSrc(""); });
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [testId, filename]);
+  }, [url]);
   return src ? <img className="question-image" src={src} alt={alt} width="480" height="320" /> : null;
 }
 
@@ -641,7 +772,7 @@ function TestPage() {
         <div className="exam-layout">
           <div className="exam-question">
             <h2>{question.question_text}</h2>
-            {question.question_image && <AuthImage testId={testId} filename={question.question_image} alt="Question" />}
+            {question.question_image && <AuthImage url={question.question_image} alt="Question" />}
             {["a", "b", "c", "d"].map((letter) => {
               const value = question[`option_${letter}_text`];
               const image = question[`option_${letter}_image`];
@@ -650,7 +781,7 @@ function TestPage() {
               return <label className="option-row" key={letter}>
                 <input type="radio" name={`question-${question.question_id}`} checked={answers[question.question_id] === answer} onChange={() => setAnswers((existing) => ({ ...existing, [question.question_id]: answer }))} />
                 <span>{answer}. {value}</span>
-                {image && <AuthImage testId={testId} filename={image} alt={`Option ${answer}`} />}
+                {image && <AuthImage url={image} alt={`Option ${answer}`} />}
               </label>;
             })}
             <div className="inline-actions">
@@ -708,7 +839,7 @@ function ResultPage() {
         </section>
         {(summary.questions || []).map((question, index) => <article className="panel" key={question.question_id}>
           <h3>Q{index + 1}. {question.question_text}</h3>
-          {question.question_image && <AuthImage testId={summary.test_id} filename={question.question_image} alt="Question" />}
+          {question.question_image && <AuthImage url={question.question_image} alt="Question" />}
           {["a", "b", "c", "d"].map((letter) => {
             const text = question[`option_${letter}_text`];
             const image = question[`option_${letter}_image`];
@@ -717,7 +848,7 @@ function ResultPage() {
             const selected = question.selected_option === letter.toUpperCase();
             return <div className={`option-row ${correct ? "success" : ""}`} key={letter}>
               <span>{letter.toUpperCase()}. {text}{correct ? " · Correct answer" : ""}{selected && !correct ? " · Your answer" : ""}</span>
-              {image && <AuthImage testId={summary.test_id} filename={image} alt={`Option ${letter.toUpperCase()}`} />}
+              {image && <AuthImage url={image} alt={`Option ${letter.toUpperCase()}`} />}
             </div>;
           })}
         </article>)}
@@ -1085,7 +1216,7 @@ function GrantAccessPage() {
       <form className="form-panel" onSubmit={submit}>
         <p>Student: {enrollment?.username || enrollment?.name} · {enrollment?.email}</p>
         <p>Batch: {enrollment?.batch_name}</p>
-        {enrollment?.payment_image && <ProtectedFile url={`/api/enroll/payment/${encodeURIComponent(enrollId)}`} type="image" />}
+        {enrollment?.payment_image && <ProtectedFile url={enrollment.payment_image} />}
         {error && <p className="error" role="alert">{error}</p>}
         {success && <p className="success" role="status">{success}</p>}
         <label className="field">Payment status<select name="payment_status"><option value="SUCCESS">SUCCESS</option><option value="PENDING">PENDING</option><option value="FAILED">FAILED</option></select></label>

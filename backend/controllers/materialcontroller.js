@@ -1,30 +1,19 @@
-const crypto = require("crypto");
 const db = require("../config/db");
-const { DeleteObjectCommand, GetObjectCommand, PutObjectCommand } = require("@aws-sdk/client-s3");
-const { getR2Config } = require("../config/r2");
+const { GetObjectCommand } = require("@aws-sdk/client-s3");
+const {
+  deleteFile,
+  getR2Config,
+  getSignedReadUrl,
+  isR2Key,
+  uploadFile
+} = require("../config/r2");
 
 const missingFileMessage = "File missing, please re-upload";
-
-function isR2MaterialKey(key) {
-  return typeof key === "string" &&
-    key.startsWith("materials/") &&
-    !key.includes("..");
-}
 
 function isMissingObjectError(error) {
   return error.name === "NoSuchKey" ||
     error.name === "NotFound" ||
     error.$metadata?.httpStatusCode === 404;
-}
-
-function createMaterialKey(originalName) {
-  const sourceName = originalName.split(/[\\/]/).pop().replace(/\.pdf$/i, "");
-  const safeName = sourceName
-    .normalize("NFKD")
-    .replace(/[^a-zA-Z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 100) || "material";
-  return `materials/${Date.now()}-${crypto.randomUUID()}-${safeName}.pdf`;
 }
 
 async function validatePdf(req, res) {
@@ -41,21 +30,6 @@ async function validatePdf(req, res) {
     return false;
   }
   return true;
-}
-
-async function putMaterialObject(file, key) {
-  const { client, bucket } = getR2Config();
-  await client.send(new PutObjectCommand({
-    Bucket: bucket,
-    Key: key,
-    Body: file.buffer,
-    ContentType: "application/pdf"
-  }));
-}
-
-async function deleteMaterialObject(key) {
-  const { client, bucket } = getR2Config();
-  await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
 }
 
 /* =====================================
@@ -88,16 +62,9 @@ exports.uploadMaterial = async (req, res) => {
       return res.status(404).json({ success: false, message: "Batch not found" });
     }
 
-    stage = "configuring R2";
-    const { client, bucket } = getR2Config();
-    uploadedKey = createMaterialKey(req.file.originalname);
     stage = "uploading to R2";
-    await client.send(new PutObjectCommand({
-      Bucket: bucket,
-      Key: uploadedKey,
-      Body: req.file.buffer,
-      ContentType: "application/pdf"
-    }));
+    const uploaded = await uploadFile(req.file.buffer, req.file.mimetype, "materials", req.file.originalname);
+    uploadedKey = uploaded.key;
 
     stage = "saving material record";
     const [result] = await db.execute(
@@ -122,7 +89,7 @@ exports.uploadMaterial = async (req, res) => {
     console.error(`Upload Material Error during ${stage}:`, error);
     if (uploadedKey) {
       try {
-        await deleteMaterialObject(uploadedKey);
+        await deleteFile(uploadedKey);
       } catch (cleanupError) {
         console.error("Material upload cleanup error:", cleanupError);
       }
@@ -130,7 +97,7 @@ exports.uploadMaterial = async (req, res) => {
     if (error.code === "R2_CONFIG_MISSING") {
       return res.status(503).json({
         success: false,
-        message: "Material storage is not configured. Set the four R2 environment variables in Render."
+        message: "Material storage is not configured. Set the R2 environment variables in Render."
       });
     }
     if (
@@ -243,7 +210,7 @@ exports.checkMaterialAccess = async (req, res) => {
     }
 
     const material = materials[0];
-    if (!isR2MaterialKey(material.material_key)) {
+    if (!isR2Key(material.material_key)) {
       return res.status(404).json({ success: false, message: missingFileMessage });
     }
 
@@ -253,12 +220,13 @@ exports.checkMaterialAccess = async (req, res) => {
       [req.user.user_id, material.material_id]
     );
 
+    const pdfUrl = await getSignedReadUrl(material.material_key, 300);
     return res.json({
       success: true,
       isLoggedIn: true,
       hasAccess: true,
       batch_id: material.batch_id,
-      pdfPath: `/api/materials/${material.material_id}/file`
+      pdfUrl
     });
   } catch (error) {
     console.error("Material Access Error:", error);
@@ -288,7 +256,7 @@ exports.getMaterialFile = async (req, res) => {
       return res.status(404).json({ success: false, message: "Material not found" });
     }
     const key = materials[0].material_key;
-    if (!isR2MaterialKey(key)) {
+    if (!isR2Key(key)) {
       return res.status(404).json({ success: false, message: missingFileMessage });
     }
 
@@ -347,8 +315,8 @@ exports.replaceMaterialFile = async (req, res) => {
       return res.status(404).json({ success: false, message: "Material not found" });
     }
 
-    uploadedKey = createMaterialKey(req.file.originalname);
-    await putMaterialObject(req.file, uploadedKey);
+    const uploaded = await uploadFile(req.file.buffer, req.file.mimetype, "materials", req.file.originalname);
+    uploadedKey = uploaded.key;
     await db.execute(
       "UPDATE Materials SET material_key = ?, material_path = NULL WHERE material_id = ?",
       [uploadedKey, materialId]
@@ -356,9 +324,9 @@ exports.replaceMaterialFile = async (req, res) => {
 
     const oldKey = materials[0].material_key;
     let warning;
-    if (isR2MaterialKey(oldKey)) {
+    if (isR2Key(oldKey)) {
       try {
-        await deleteMaterialObject(oldKey);
+        await deleteFile(oldKey);
       } catch (error) {
         console.error("Replaced material cleanup error:", error);
         warning = "The new file was saved, but the previous R2 object could not be removed.";
@@ -374,7 +342,7 @@ exports.replaceMaterialFile = async (req, res) => {
     console.error("Replace Material File Error:", error);
     if (uploadedKey) {
       try {
-        await deleteMaterialObject(uploadedKey);
+        await deleteFile(uploadedKey);
       } catch (cleanupError) {
         console.error("Material replacement cleanup error:", cleanupError);
       }

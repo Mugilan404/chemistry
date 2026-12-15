@@ -1,6 +1,8 @@
 const db = require("../config/db");
-const fs = require("fs");
 const path = require("path");
+const { GetObjectCommand } = require("@aws-sdk/client-s3");
+const { deleteFile, getR2Config, isR2Key, uploadFile } = require("../config/r2");
+const { paymentImageUrl } = require("../helpers/privatefileurls");
 
 function isValidPaymentImage(buffer, extension) {
   if (extension === ".png") {
@@ -18,12 +20,7 @@ function isValidPaymentImage(buffer, extension) {
 }
 
 async function removePaymentUpload(file) {
-  if (!file?.path) return;
-  try {
-    await fs.promises.unlink(file.path);
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
+  if (file?.r2Key) await deleteFile(file.r2Key);
 }
 
 exports.getBatchById = async (req, res) => {
@@ -130,8 +127,7 @@ exports.submitEnrollment = async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ success: false, message: "Payment proof is required" });
     }
-    const imageBuffer = await fs.promises.readFile(req.file.path);
-    if (!isValidPaymentImage(imageBuffer, path.extname(req.file.filename).toLowerCase())) {
+    if (!isValidPaymentImage(req.file.buffer, path.extname(req.file.originalname).toLowerCase())) {
       await removePaymentUpload(req.file);
       return res.status(400).json({ success: false, message: "Uploaded file is not a valid image" });
     }
@@ -154,14 +150,15 @@ exports.submitEnrollment = async (req, res) => {
       return res.status(409).json({ success: false, message: "An enrollment request already exists for this batch" });
     }
 
-    /* 📝 Insert enrollment */
+    const uploaded = await uploadFile(req.file.buffer, req.file.mimetype, "payments", req.file.originalname);
+    req.file.r2Key = uploaded.key;
     await db.execute(
       `
       INSERT INTO enroll
         (user_id, batch_id, email, mobile, payment_image, enroll_status)
       VALUES (?, ?, ?, ?, ?, 'enrolled')
       `,
-      [student.user_id, batch.batch_id, student.email, student.contact_no, req.file.filename]
+      [student.user_id, batch.batch_id, student.email, student.contact_no, uploaded.key]
     );
     keepPaymentFile = true;
     return res.status(201).json({
@@ -259,6 +256,7 @@ exports.getEnrollDetails = async (req, res) => {
       return res.status(404).json({ success: false, message: "Enrollment not found" });
     }
 
+    rows[0].payment_image = paymentImageUrl(enrollId, rows[0].payment_image);
     res.json({
       success: true,
       data: rows[0]
@@ -290,6 +288,9 @@ exports.getEnroll = async (req, res) => {
       ORDER BY e.created_at DESC
     `);
 
+    for (const row of rows) {
+      row.payment_image = paymentImageUrl(row.enroll_id, row.payment_image);
+    }
     res.json({
       success: true,
       enrollments: rows
@@ -312,15 +313,33 @@ exports.getPaymentProof = async (req, res) => {
       "SELECT payment_image FROM enroll WHERE enroll_id = ?",
       [enrollId]
     );
-    if (!rows.length || !rows[0].payment_image || path.basename(rows[0].payment_image) !== rows[0].payment_image) {
-      return res.status(404).json({ success: false, message: "Payment proof not found" });
+    if (!rows.length || !isR2Key(rows[0].payment_image) || !rows[0].payment_image.startsWith("payments/")) {
+      return res.status(404).json({
+        success: false,
+        message: "Payment proof not found or file missing, please re-upload"
+      });
     }
-    res.set("Cache-Control", "private, no-store");
-    res.sendFile(path.join(__dirname, "../uploads/payments", rows[0].payment_image), (error) => {
-      if (error && !res.headersSent) res.status(error.statusCode || 404).end();
+    const { client, bucket } = getR2Config();
+    const object = await client.send(new GetObjectCommand({ Bucket: bucket, Key: rows[0].payment_image }));
+    res.set({
+      "Content-Type": object.ContentType || "application/octet-stream",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff"
     });
+    object.Body.on("error", (error) => {
+      console.error("Payment proof stream error:", error);
+      if (!res.headersSent) res.status(500).end();
+      else res.destroy(error);
+    });
+    return object.Body.pipe(res);
   } catch (error) {
     console.error("Payment proof error:", error);
+    if (error.name === "NoSuchKey" || error.name === "NotFound" || error.$metadata?.httpStatusCode === 404) {
+      return res.status(404).json({
+        success: false,
+        message: "Payment proof missing from storage, please re-upload"
+      });
+    }
     res.status(500).json({ success: false, message: "Failed to fetch payment proof" });
   }
 };
@@ -355,6 +374,9 @@ exports.getEnrollRequests = async (req, res) => {
       });
     }
 
+    for (const row of rows) {
+      row.payment_image = paymentImageUrl(row.enroll_id, row.payment_image);
+    }
     res.json({
       success: true,
       data: rows

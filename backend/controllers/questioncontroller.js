@@ -1,24 +1,19 @@
-const fs = require("fs");
 const path = require("path");
 const db = require("../config/db");
 const { hasBatchAccess } = require("../helpers/batchaccess");
+const { addQuestionImageUrls } = require("../helpers/questionimageurl");
+const { GetObjectCommand } = require("@aws-sdk/client-s3");
+const { getR2Config, isR2Key, uploadFile, deleteFile } = require("../config/r2");
 
 const optionLabels = ["A", "B", "C", "D"];
-const allowedImageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
-
-function safeFolderPart(value) {
-  const safe = value
-    .replace(/\s+/g, "_")
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
-  return safe === "." || safe === ".." ? `_${safe.replace(/\./g, "")}` : safe;
-}
+const allowedImageTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 function validateImageReference(value) {
   if (!value) return null;
   const filename = String(value).trim();
   if (
     !filename || /[\\/]/.test(filename) || path.basename(filename) !== filename || filename.length > 255 ||
-    ![".jpg", ".jpeg", ".png", ".gif", ".webp"].includes(path.extname(filename).toLowerCase())
+    ![".jpg", ".jpeg", ".png", ".webp"].includes(path.extname(filename).toLowerCase())
   ) {
     throw new Error("Question image fields must contain filenames only");
   }
@@ -32,10 +27,6 @@ function isValidImage(buffer, mimeType) {
   }
   if (mimeType === "image/jpeg") {
     return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-  }
-  if (mimeType === "image/gif") {
-    const signature = buffer.subarray(0, 6).toString("ascii");
-    return signature === "GIF87a" || signature === "GIF89a";
   }
   return buffer.length >= 12 &&
     buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
@@ -80,6 +71,62 @@ async function loadQuestions(testId) {
     [testId]
   );
   return flattenQuestionRows(rows);
+}
+
+async function resolveImageReferences(connection, testId, questions) {
+  const filenames = new Set();
+  for (const question of questions) {
+    if (question.questionImage) filenames.add(question.questionImage);
+    for (const [, , , image] of question.options) {
+      if (image) filenames.add(image);
+    }
+  }
+  if (!filenames.size) return;
+
+  const [images] = await connection.execute(
+    "SELECT original_name, object_key FROM question_image_objects WHERE test_id = ?",
+    [testId]
+  );
+  const keysByName = new Map(images.map((image) => [image.original_name, image.object_key]));
+  const resolve = (filename) => {
+    const key = keysByName.get(filename);
+    if (!isR2Key(key) || !key.startsWith("images/")) {
+      throw new Error(`Question image ${filename} has not been uploaded for this test`);
+    }
+    return key;
+  };
+
+  for (const question of questions) {
+    if (question.questionImage) question.questionImage = resolve(question.questionImage);
+    question.options = question.options.map(([label, type, text, image]) => [
+      label, type, text, image ? resolve(image) : null
+    ]);
+  }
+}
+
+async function resolveEditedImage(testId, value) {
+  if (!value.trim()) return null;
+  let objectKey;
+  if (value.startsWith("/api/questions/assets/")) {
+    const query = value.split("?", 2)[1]?.split("#", 1)[0] || "";
+    objectKey = new URLSearchParams(query).get("key");
+  } else {
+    const filename = validateImageReference(value);
+    const [images] = await db.execute(
+      "SELECT object_key FROM question_image_objects WHERE test_id = ? AND original_name = ?",
+      [testId, filename]
+    );
+    objectKey = images[0]?.object_key;
+  }
+  if (!isR2Key(objectKey) || !objectKey.startsWith("images/")) {
+    throw new Error("Question image has not been uploaded for this test");
+  }
+  const [images] = await db.execute(
+    "SELECT image_id FROM question_image_objects WHERE test_id = ? AND object_key = ?",
+    [testId, objectKey]
+  );
+  if (!images.length) throw new Error("Question image does not belong to this test");
+  return objectKey;
 }
 
 exports.uploadQuestionsCSV = async (req, res) => {
@@ -148,6 +195,7 @@ exports.uploadQuestionsCSV = async (req, res) => {
       };
     });
 
+    await resolveImageReferences(connection, req.params.test_id, prepared);
     await connection.beginTransaction();
     for (const question of prepared) {
       const [result] = await connection.execute(
@@ -178,7 +226,8 @@ exports.uploadQuestionsCSV = async (req, res) => {
     if (
       error.message.startsWith("Each row") ||
       error.message.startsWith("Invalid option") ||
-      error.message.startsWith("Question image fields")
+      error.message.startsWith("Question image fields") ||
+      error.message.startsWith("Question image ")
     ) {
       return res.status(400).json({ success: false, message: error.message });
     }
@@ -206,7 +255,7 @@ exports.getQuestionsByTest = async (req, res) => {
       return res.status(403).json({ success: false, message: "Successful batch access is required" });
     }
 
-    const questions = await loadQuestions(testId);
+    const questions = addQuestionImageUrls(await loadQuestions(testId), testId);
     res.json({
       success: true,
       test_time: tests[0].test_time,
@@ -222,6 +271,7 @@ exports.getQuestionsByTest = async (req, res) => {
 };
 
 exports.uploadQuestionImages = async (req, res) => {
+  const uploadedKeys = [];
   try {
     const { batch_id, test_id } = req.body;
     if (!/^\d+$/.test(String(batch_id || "")) || !/^\d+$/.test(String(test_id || ""))) {
@@ -231,50 +281,133 @@ exports.uploadQuestionImages = async (req, res) => {
       return res.status(400).json({ success: false, message: "No images uploaded" });
     }
     if (req.files.some((file) => !isValidImage(file.buffer, file.mimetype))) {
-      return res.status(400).json({ success: false, message: "Only valid JPEG, PNG, GIF, or WebP images are allowed" });
+      return res.status(400).json({ success: false, message: "Only valid JPEG, PNG, or WebP images are allowed" });
     }
 
     const [tests] = await db.execute(
-      `SELECT t.test_name, b.batch_name
-       FROM tests t JOIN batch b ON b.batch_id = t.batch_id
-       WHERE t.test_id = ? AND b.batch_id = ?`,
+      "SELECT test_id FROM tests WHERE test_id = ? AND batch_id = ?",
       [test_id, batch_id]
     );
     if (!tests.length) return res.status(404).json({ success: false, message: "Batch or test not found" });
 
-    const directory = path.join(
-      __dirname, "../uploads/questions",
-      safeFolderPart(tests[0].batch_name), safeFolderPart(tests[0].test_name)
-    );
-    fs.mkdirSync(directory, { recursive: true });
-
-    const images = [];
-    for (const file of req.files) {
+    const files = req.files.map((file) => {
       const filename = path.basename(file.originalname);
       if (!filename || /[\\/]/.test(filename) || filename !== file.originalname || path.extname(filename).toLowerCase() !== {
         "image/jpeg": ".jpg",
         "image/png": ".png",
-        "image/gif": ".gif",
         "image/webp": ".webp"
       }[file.mimetype]) {
-        return res.status(400).json({ success: false, message: "Image filenames must have a matching safe extension" });
+        throw new Error("Image filenames must have a matching safe extension");
       }
-      try {
-        fs.writeFileSync(path.join(directory, filename), file.buffer, { flag: "wx" });
-      } catch (error) {
-        if (error.code === "EEXIST") {
-          return res.status(409).json({ success: false, message: `Image ${filename} already exists` });
-        }
-        throw error;
-      }
-      images.push({ original: filename, stored_path: filename });
+      return { file, filename };
+    });
+
+    const filenames = files.map(({ filename }) => filename);
+    if (new Set(filenames).size !== filenames.length) {
+      return res.status(400).json({ success: false, message: "Image filenames must be unique within an upload" });
     }
-    res.json({ success: true, message: "Images uploaded successfully", images });
+    const placeholders = filenames.map(() => "?").join(", ");
+    const [existingImages] = await db.execute(
+      `SELECT original_name FROM question_image_objects
+       WHERE test_id = ? AND original_name IN (${placeholders})`,
+      [test_id, ...filenames]
+    );
+    if (existingImages.length) {
+      return res.status(409).json({
+        success: false,
+        message: `Image ${existingImages[0].original_name} already exists for this test`
+      });
+    }
+
+    const uploadedImages = [];
+    for (const { file, filename } of files) {
+      const uploaded = await uploadFile(file.buffer, file.mimetype, "images", filename);
+      uploadedKeys.push(uploaded.key);
+      uploadedImages.push({ original_name: filename, object_key: uploaded.key });
+    }
+
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      for (const image of uploadedImages) {
+        await connection.execute(
+          "INSERT INTO question_image_objects (test_id, original_name, object_key) VALUES (?, ?, ?)",
+          [test_id, image.original_name, image.object_key]
+        );
+      }
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+
+    return res.json({
+      success: true,
+      message: "Images uploaded successfully",
+      images: uploadedImages.map((image) => ({
+        original: image.original_name,
+        stored_path: image.original_name
+      }))
+    });
   } catch (error) {
     console.error("Question image upload error:", error);
-    res.status(500).json({ success: false, message: "Failed to upload images" });
+    for (const key of uploadedKeys) {
+      try {
+        await deleteFile(key);
+      } catch (cleanupError) {
+        console.error("Question image cleanup error:", cleanupError);
+      }
+    }
+    if (error.message.startsWith("Image filenames")) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    return res.status(500).json({ success: false, message: "Failed to upload images" });
   }
 };
+
+async function serveQuestionAsset(req, res, testId, objectKey) {
+  const [tests] = await db.execute(
+    `SELECT b.batch_id
+     FROM question_image_objects qio
+     JOIN tests t ON t.test_id = qio.test_id
+     JOIN batch b ON b.batch_id = t.batch_id
+     WHERE qio.test_id = ? AND qio.object_key = ? AND b.status = 'published'`,
+    [testId, objectKey]
+  );
+  if (!tests.length) return res.status(404).json({ success: false, message: "Question image not found" });
+  if (!(await hasBatchAccess(req.user, tests[0].batch_id))) {
+    return res.status(403).json({ success: false, message: "Successful batch access is required" });
+  }
+
+  try {
+    const { client, bucket } = getR2Config();
+    const result = await client.send(new GetObjectCommand({ Bucket: bucket, Key: objectKey }));
+    const contentTypes = {
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".png": "image/png",
+      ".webp": "image/webp"
+    };
+    res.set({
+      "Content-Type": contentTypes[path.extname(objectKey).toLowerCase()],
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff"
+    });
+    result.Body.on("error", (error) => {
+      console.error("Question image stream error:", error);
+      if (!res.headersSent) res.status(500).end();
+      else res.destroy(error);
+    });
+    return result.Body.pipe(res);
+  } catch (error) {
+    if (error.name === "NoSuchKey" || error.name === "NotFound" || error.$metadata?.httpStatusCode === 404) {
+      return res.status(404).json({ success: false, message: "Question image not found" });
+    }
+    throw error;
+  }
+}
 
 exports.getQuestionAsset = async (req, res) => {
   try {
@@ -282,30 +415,34 @@ exports.getQuestionAsset = async (req, res) => {
     if (!/^\d+$/.test(testId) || /[\\/]/.test(filename) || path.basename(filename) !== filename) {
       return res.status(400).json({ success: false, message: "Invalid asset request" });
     }
-    if (![".jpg", ".jpeg", ".png", ".gif", ".webp"].includes(path.extname(filename).toLowerCase())) {
+    if (![".jpg", ".jpeg", ".png", ".webp"].includes(path.extname(filename).toLowerCase())) {
       return res.status(404).json({ success: false, message: "Question image not found" });
     }
-    const [tests] = await db.execute(
-      `SELECT t.test_name, b.batch_name, b.batch_id
-       FROM tests t JOIN batch b ON b.batch_id = t.batch_id
-       WHERE t.test_id = ? AND b.status = 'published'`,
-      [testId]
+    const [images] = await db.execute(
+      "SELECT object_key FROM question_image_objects WHERE test_id = ? AND original_name = ?",
+      [testId, filename]
     );
-    if (!tests.length) return res.status(404).json({ success: false, message: "Test not found" });
-    if (!(await hasBatchAccess(req.user, tests[0].batch_id))) {
-      return res.status(403).json({ success: false, message: "Successful batch access is required" });
-    }
-    const assetPath = path.join(
-      __dirname, "../uploads/questions",
-      safeFolderPart(tests[0].batch_name), safeFolderPart(tests[0].test_name), filename
-    );
-    res.set("Cache-Control", "private, no-store");
-    res.sendFile(assetPath, (error) => {
-      if (error && !res.headersSent) res.status(error.statusCode || 404).end();
-    });
+    if (!images.length) return res.status(404).json({ success: false, message: "Question image not found" });
+    return await serveQuestionAsset(req, res, testId, images[0].object_key);
   } catch (error) {
     console.error("Question asset error:", error);
-    res.status(500).json({ success: false, message: "Failed to fetch question image" });
+    return res.status(500).json({ success: false, message: "Failed to fetch question image" });
+  }
+};
+
+exports.getQuestionAssetByKey = async (req, res) => {
+  const { testId } = req.params;
+  const objectKey = req.query.key;
+  if (!/^\d+$/.test(testId) || typeof objectKey !== "string" ||
+      !isR2Key(objectKey) || !objectKey.startsWith("images/") ||
+      ![".jpg", ".jpeg", ".png", ".webp"].includes(path.extname(objectKey).toLowerCase())) {
+    return res.status(400).json({ success: false, message: "Invalid asset request" });
+  }
+  try {
+    return await serveQuestionAsset(req, res, testId, objectKey);
+  } catch (error) {
+    console.error("Question asset error:", error);
+    return res.status(500).json({ success: false, message: "Failed to fetch question image" });
   }
 };
 
@@ -315,7 +452,10 @@ exports.getAdminQuestions = async (req, res) => {
     if (!/^\d+$/.test(testId)) return res.status(400).json({ success: false, message: "Invalid test ID" });
     const [tests] = await db.execute("SELECT test_id FROM tests WHERE test_id = ?", [testId]);
     if (!tests.length) return res.status(404).json({ success: false, message: "Test not found" });
-    res.json({ success: true, questions: await loadQuestions(testId) });
+    res.json({
+      success: true,
+      questions: addQuestionImageUrls(await loadQuestions(testId), testId)
+    });
   } catch (error) {
     console.error("Admin question fetch error:", error);
     res.status(500).json({ success: false, message: "Failed to fetch questions" });
@@ -343,7 +483,11 @@ exports.editTestQuestion = async (req, res) => {
       if (field === "correct_answer" && !optionLabels.includes(new_value.toUpperCase())) {
         return res.status(400).json({ success: false, message: "Invalid correct answer" });
       }
-      const value = field === "correct_answer" ? new_value.toUpperCase() : new_value;
+      const value = field === "correct_answer"
+        ? new_value.toUpperCase()
+        : field === "question_image"
+          ? await resolveEditedImage(test_id, new_value)
+          : new_value;
       const [result] = await db.execute(
         `UPDATE questions SET ${field} = ? WHERE question_id = ? AND test_id = ?`,
         [value, question_id, test_id]
@@ -360,11 +504,14 @@ exports.editTestQuestion = async (req, res) => {
         [question_id, test_id]
       );
       if (!questions.length) return res.status(404).json({ success: false, message: "Question not found" });
+      const value = optionMatch[2] === "image"
+        ? await resolveEditedImage(test_id, new_value)
+        : new_value;
       await db.execute(
         `INSERT INTO options (question_id, option_label, ${column})
          VALUES (?, ?, ?)
          ON DUPLICATE KEY UPDATE ${column} = VALUES(${column})`,
-        [question_id, label, new_value]
+        [question_id, label, value]
       );
     } else {
       return res.status(400).json({ success: false, message: "Invalid field selected" });
@@ -373,6 +520,9 @@ exports.editTestQuestion = async (req, res) => {
     res.json({ success: true, message: "Question updated successfully" });
   } catch (error) {
     console.error("Question update error:", error);
+    if (error.message.startsWith("Question image ")) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
     res.status(500).json({ success: false, message: "Failed to update question" });
   }
 };

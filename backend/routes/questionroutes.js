@@ -13,12 +13,11 @@ const imageUpload = multer({
     const extensions = {
       "image/jpeg": [".jpg", ".jpeg"],
       "image/png": [".png"],
-      "image/gif": [".gif"],
       "image/webp": [".webp"]
     };
     const allowed = extensions[file.mimetype];
     if (!allowed || !allowed.includes(path.extname(file.originalname).toLowerCase())) {
-      return callback(new Error("Only JPEG, PNG, GIF, or WebP images are allowed"));
+      return callback(new Error("Only JPEG, PNG, or WebP images are allowed"));
     }
     callback(null, true);
   }
@@ -38,6 +37,7 @@ router.post(
   questionController.uploadQuestionsCSV
 );
 router.get("/assets/:testId/:filename", auth, questionController.getQuestionAsset);
+router.get("/assets/:testId", auth, questionController.getQuestionAssetByKey);
 router.get("/test/:testId", auth, questionController.getQuestionsByTest);
 
 module.exports = router;

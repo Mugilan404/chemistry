@@ -305,7 +305,7 @@ async function loadEnrollData() {
   paid_through.value = data.paid_through;
 
   if (data.payment_image) {
-    const proofResponse = await fetch(`/api/enroll/payment/${enrollId}`, {
+    const proofResponse = await fetch(data.payment_image, {
       headers: { Authorization: "Bearer " + localStorage.getItem("token") }
     });
     if (proofResponse.ok) {

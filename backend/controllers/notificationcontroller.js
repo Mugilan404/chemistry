@@ -1,6 +1,6 @@
 const db = require("../config/db");
-const fs = require("fs");
 const path = require("path");
+const { deleteFile, getPublicUrl, uploadFile } = require("../config/r2");
 
 function isValidPopupImage(buffer, extension) {
   if (extension === ".png") {
@@ -152,6 +152,7 @@ exports.getTop10Notifications = async (req, res) => {
   }
 };
 exports.createPopup = async (req, res) => {
+  let uploadedKey;
   try {
     const { redirect_url } = req.body;
 
@@ -162,16 +163,13 @@ exports.createPopup = async (req, res) => {
       });
     }
 
-    const imageBuffer = await fs.promises.readFile(req.file.path);
-    if (!isValidPopupImage(imageBuffer, path.extname(req.file.filename).toLowerCase())) {
-      await fs.promises.unlink(req.file.path);
+    if (!isValidPopupImage(req.file.buffer, path.extname(req.file.originalname).toLowerCase())) {
       return res.status(400).json({ success: false, message: "Uploaded file is not a valid image" });
     }
 
-    const imgPath = `/uploads/popups/${req.file.filename}`;
-    console.log("Popup image path:", imgPath);
+    const uploaded = await uploadFile(req.file.buffer, req.file.mimetype, "popups", req.file.originalname);
+    uploadedKey = uploaded.key;
 
-    // Ensure the popup table exists
     await db.execute(`
       CREATE TABLE IF NOT EXISTS popup (
         popup_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -184,21 +182,28 @@ exports.createPopup = async (req, res) => {
 
     const [result] = await db.execute(
       "INSERT INTO popup (img_path, redirect_url) VALUES (?, ?)",
-      [imgPath, redirect_url || null]
+      [uploaded.key, redirect_url || null]
     );
 
     if (result.affectedRows === 0) {
       throw new Error("Insertion failed: no rows affected");
     }
 
-    console.log("Popup created with image path:", imgPath);
-    res.json({
+    return res.json({
       success: true,
-      message: "✅ Popup created successfully"
+      message: "✅ Popup created successfully",
+      popup: { img_path: uploaded.url, redirect_url: redirect_url || null }
     });
 
   } catch (error) {
     console.error("Create popup error:", error);
+    if (uploadedKey) {
+      try {
+        await deleteFile(uploadedKey);
+      } catch (cleanupError) {
+        console.error("Popup upload cleanup error:", cleanupError);
+      }
+    }
     let message = "Server error";
     if (error.code === 'ER_DUP_ENTRY') {
       message = "Duplicate entry: Popup with this image path already exists";
@@ -207,7 +212,7 @@ exports.createPopup = async (req, res) => {
     } else if (error.message) {
       message = error.message;
     }
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: message
     });
@@ -243,7 +248,7 @@ exports.getPopup = async (req, res) => {
     res.json({
       success: true,
       popup: {
-        img_path: rows[0].img_path,
+        img_path: getPublicUrl(rows[0].img_path),
         redirect_url: rows[0].redirect_url
       }
     });

@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const { paymentImageUrl } = require("../helpers/privatefileurls");
 
 /**
  * Grant access & update enrollment status
@@ -93,6 +94,7 @@ exports.getEnrollDetails = async (req, res) => {
       return res.json({ success: false, message: "Enrollment not found" });
     }
 
+    rows[0].payment_image = paymentImageUrl(enrollId, rows[0].payment_image);
     res.json({ success: true, data: rows[0] });
 
   } catch (err) {

@@ -98,8 +98,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     const popupModal = document.getElementById("popupModal");
     const popupImage = document.getElementById("popupImage");
     const popupLink = document.getElementById("popupLink");
+    popupImage.onerror = () => {
+      console.error("Popup image failed to load");
+      popupModal.style.display = "none";
+    };
 
-    if (data.success && data.popup) {
+    if (data.success && data.popup && data.popup.img_path) {
       popupImage.src = data.popup.img_path;
       popupLink.href = data.popup.redirect_url || "#";
 

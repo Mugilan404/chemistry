@@ -212,7 +212,7 @@ async function checkAccess() {
       return;
     }
 
-    await loadPDF();
+    await loadPDF(data.pdfUrl);
 
   } catch (err) {
     console.error(err);
@@ -223,13 +223,11 @@ async function checkAccess() {
 /* =============================
    LOAD PDF USING PDF.js
 ============================= */
-async function loadPDF() {
+async function loadPDF(pdfUrl) {
   pdfjsLib.GlobalWorkerOptions.workerSrc =
     "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js?v=2";
 
-  const pdfUrl = `/api/materials/${encodeURIComponent(materialId)}/file?v=2`;
   const response = await fetch(pdfUrl, {
-    headers: { Authorization: "Bearer " + token },
     cache: "no-store",
     redirect: "error"
   });
@@ -238,16 +236,14 @@ async function loadPDF() {
     const responseBody = await response.text();
     console.error("PDF request failed", { status: response.status, body: responseBody });
 
-    if (response.status === 401 || response.status === 403) {
-      redirectToLogin();
-      return;
-    }
-
     let message = `Unable to load PDF (HTTP ${response.status}).`;
     try {
       message = JSON.parse(responseBody).message || message;
     } catch {
       if (responseBody) message = responseBody;
+    }
+    if (response.status === 401 || response.status === 403) {
+      message = "The secure PDF link expired or was rejected. Reload the page to request a fresh link.";
     }
     throw new Error(message);
   }

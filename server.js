@@ -16,6 +16,17 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
 }
 
 const app = express();
+const connectSources = new Set(["'self'"]);
+if (process.env.R2_ACCOUNT_ID) {
+  connectSources.add(`https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`);
+}
+if (process.env.R2_PUBLIC_URL) {
+  try {
+    connectSources.add(new URL(process.env.R2_PUBLIC_URL).origin);
+  } catch {
+    throw new Error("R2_PUBLIC_URL must be a valid absolute URL");
+  }
+}
 const allowedOrigins = (process.env.CORS_ORIGINS || "")
   .split(",")
   .map((origin) => origin.trim())
@@ -33,7 +44,7 @@ app.use(helmet({
       "img-src": ["'self'", "data:", "blob:", "https:"],
       "font-src": ["'self'", "https://fonts.gstatic.com", "data:"],
       "frame-src": ["'self'", "blob:"],
-      "connect-src": ["'self'"],
+      "connect-src": [...connectSources],
       "worker-src": ["'self'", "blob:", "https://cdnjs.cloudflare.com"],
       "frame-ancestors": ["'none'"]
     }
@@ -53,12 +64,6 @@ app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 /* =====================================================
    STATIC FILE SERVING
 ===================================================== */
-
-/* Public popup images only; learning and payment files use authenticated routes. */
-app.use("/uploads/popups", express.static(
-  path.join(__dirname, "backend/uploads/popups"),
-  { fallthrough: false, index: false }
-));
 
 /* ---- React application assets and legacy public images ---- */
 const FRONTEND_PATH = path.join(__dirname, "front");

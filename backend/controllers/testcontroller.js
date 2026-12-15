@@ -1,5 +1,6 @@
 const db = require("../config/db");
 const { hasBatchAccess } = require("../helpers/batchaccess");
+const { addQuestionImageUrls } = require("../helpers/questionimageurl");
 
 const optionLabels = ["A", "B", "C", "D"];
 
@@ -273,7 +274,7 @@ exports.getResult = async (req, res) => {
         score: attempt.score,
         started_at: attempt.started_at,
         completed_at: attempt.completed_at,
-        questions: [...questions.values()]
+        questions: addQuestionImageUrls([...questions.values()], attempt.test_id)
       }
     });
   } catch (error) {
@@ -288,7 +289,10 @@ exports.getTestQuestions = async (req, res) => {
     if (!/^\d+$/.test(testId)) return res.status(400).json({ success: false, message: "Invalid test ID" });
     const [tests] = await db.execute("SELECT test_id FROM tests WHERE test_id = ?", [testId]);
     if (!tests.length) return res.status(404).json({ success: false, message: "Test not found" });
-    res.json({ success: true, questions: await fetchQuestions(testId) });
+    res.json({
+      success: true,
+      questions: addQuestionImageUrls(await fetchQuestions(testId), testId)
+    });
   } catch (error) {
     console.error("Admin test question fetch error:", error);
     res.status(500).json({ success: false, message: "Failed to fetch test questions" });

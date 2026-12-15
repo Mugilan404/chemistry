@@ -129,14 +129,9 @@ startBtn.addEventListener("click", () => {
   startTimer();
 });
 
-/* ================= IMAGE PATH ================= */
-function imagePath(file) {
-  return `/api/questions/assets/${testId}/${encodeURIComponent(file)}`;
-}
-
 async function loadProtectedImage(image, filename, altText) {
   image.alt = altText;
-  const response = await fetch(imagePath(filename), {
+  const response = await fetch(filename, {
     headers: { Authorization: "Bearer " + token }
   });
   if (!response.ok) throw new Error("Unable to load question image");
