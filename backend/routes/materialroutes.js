@@ -5,27 +5,6 @@ const verifyToken = require("../middlewares/authmiddleware");
 const requireRole = require("../middlewares/rolemiddleware");
 const multer = require("multer");
 const path = require("path");
-const fs = require("fs");
-const crypto = require("crypto");
-
-/* ============================
-   MULTER STORAGE CONFIG
-============================ */
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    const uploadDir = path.join(__dirname, "../uploads/materials");
-
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
-
-    cb(null, uploadDir);
-  },
-
-  filename: (req, file, cb) => {
-    cb(null, `${crypto.randomBytes(16).toString("hex")}.pdf`);
-  }
-});
 
 /* ============================
    FILE FILTER
@@ -40,9 +19,9 @@ const fileFilter = (req, file, cb) => {
 };
 
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   fileFilter,
-  limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 4, fieldSize: 1024, parts: 5 }
+  limits: { fileSize: 25 * 1024 * 1024, files: 1, fields: 4, fieldSize: 1024, parts: 5 }
 });
 
 /* ============================
@@ -53,7 +32,12 @@ const upload = multer({
 router.post("/upload", verifyToken, requireRole("admin"), upload.single("file"), materialController.uploadMaterial);
 
 router.get("/batch/:batchId", materialController.getMaterialsByBatch);
-router.get("/file/:materialId", materialController.getMaterialFile);
+router.get("/admin/batch/:batchId", verifyToken, requireRole("admin"), materialController.getMaterialsForAdmin);
+router.get("/:materialId/file", verifyToken, materialController.getMaterialFile);
+router.put("/:materialId/file", verifyToken, requireRole("admin"), upload.single("file"), materialController.replaceMaterialFile);
+
+// Keep the previous URL available for existing clients.
+router.get("/file/:materialId", verifyToken, materialController.getMaterialFile);
 
 router.get("/access/:materialId", verifyToken, materialController.checkMaterialAccess);
 

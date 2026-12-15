@@ -73,6 +73,12 @@
     <button type="submit" class="btn">Upload Material</button>
   </form>
 
+  <section class="existing-materials">
+    <h3>Existing Materials</h3>
+    <p>Materials stored on the old server disk need to be uploaded again.</p>
+    <div id="existingMaterialsList" aria-live="polite"></div>
+  </section>
+
   <p id="errorMsg" class="error"></p>
   <p id="successMsg" class="success"></p>
 </section>
@@ -110,10 +116,100 @@ async function loadBatches() {
       option.textContent = batch.batch_name;
       batchSelect.appendChild(option);
     });
+    if (batchSelect.value) loadExistingMaterials(batchSelect.value);
 
   } catch (err) {
     document.getElementById("errorMsg").innerText =
       "⚠ Failed to load batches";
+  }
+}
+
+document.getElementById("batch_id").addEventListener("change", (event) => {
+  loadExistingMaterials(event.target.value);
+});
+
+async function loadExistingMaterials(batchId) {
+  const list = document.getElementById("existingMaterialsList");
+  list.replaceChildren();
+  if (!batchId) return;
+
+  const loading = document.createElement("p");
+  loading.textContent = "Loading materials...";
+  list.appendChild(loading);
+
+  try {
+    const res = await fetch(`/api/materials/admin/batch/${encodeURIComponent(batchId)}`, {
+      headers: { Authorization: "Bearer " + token }
+    });
+    const data = await res.json();
+    list.replaceChildren();
+    if (!res.ok || !data.success) {
+      throw new Error(data.message || "Failed to load materials");
+    }
+
+    if (!data.materials.length) {
+      const empty = document.createElement("p");
+      empty.textContent = "No materials in this batch yet.";
+      list.appendChild(empty);
+      return;
+    }
+
+    data.materials.forEach((material) => {
+      const item = document.createElement("div");
+      item.className = "existing-material";
+      const title = document.createElement("strong");
+      title.textContent = material.material_name;
+      const status = document.createElement("p");
+      status.textContent = material.file_available
+        ? "File stored in R2"
+        : "File missing, please re-upload";
+      item.append(title, status);
+
+      if (!material.file_available) {
+        const form = document.createElement("form");
+        form.enctype = "multipart/form-data";
+        const fileInput = document.createElement("input");
+        fileInput.type = "file";
+        fileInput.name = "file";
+        fileInput.accept = ".pdf,application/pdf";
+        fileInput.required = true;
+        const replaceButton = document.createElement("button");
+        replaceButton.type = "submit";
+        replaceButton.className = "btn";
+        replaceButton.textContent = "Re-upload PDF";
+
+        form.append(fileInput, replaceButton);
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          replaceButton.disabled = true;
+          status.textContent = "Uploading PDF...";
+          try {
+            const response = await fetch(`/api/materials/${encodeURIComponent(material.material_id)}/file`, {
+              method: "PUT",
+              headers: { Authorization: "Bearer " + token },
+              body: new FormData(form)
+            });
+            const result = await response.json();
+            if (!response.ok || !result.success) {
+              throw new Error(result.message || "Failed to replace material file");
+            }
+            status.textContent = result.warning || "File stored in R2";
+            form.remove();
+          } catch (error) {
+            status.textContent = error.message;
+            replaceButton.disabled = false;
+          }
+        });
+        item.appendChild(form);
+      }
+
+      list.appendChild(item);
+    });
+  } catch (error) {
+    list.replaceChildren();
+    const message = document.createElement("p");
+    message.textContent = error.message;
+    list.appendChild(message);
   }
 }
 
