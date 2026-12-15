@@ -497,10 +497,6 @@ function PdfViewer({ url }) {
         if (!response.ok) {
           const body = await response.text();
           console.error("PDF request failed", { status: response.status, body });
-          if (response.status === 401 || response.status === 403) {
-            window.location.replace(STUDENT_LOGIN);
-            return;
-          }
           let message = `Unable to load PDF (HTTP ${response.status})`;
           try {
             message = JSON.parse(body).message || message;

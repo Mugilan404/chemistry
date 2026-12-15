@@ -3,7 +3,6 @@ const { GetObjectCommand } = require("@aws-sdk/client-s3");
 const {
   deleteFile,
   getR2Config,
-  getSignedReadUrl,
   isR2Key,
   uploadFile
 } = require("../config/r2");
@@ -197,10 +196,11 @@ exports.checkMaterialAccess = async (req, res) => {
     }
 
     const [materials] = await db.execute(
-      `SELECT material_id, material_key, material_path, batch_id
+      `SELECT m.material_id, m.material_name, m.material_category, m.created_at,
+              m.material_key, m.material_path, m.batch_id
        FROM Materials m
        JOIN batch b ON b.batch_id = m.batch_id
-       WHERE material_id = ? AND b.status = 'published'
+       WHERE m.material_id = ? AND b.status = 'published'
          AND (b.batch_expiry IS NULL OR b.batch_expiry >= CURRENT_DATE)`,
       [materialId]
     );
@@ -214,19 +214,22 @@ exports.checkMaterialAccess = async (req, res) => {
       return res.status(404).json({ success: false, message: missingFileMessage });
     }
 
-    await db.execute(
-      `INSERT INTO material_logs (user_id, material_id)
-       VALUES (?, ?)`,
-      [req.user.user_id, material.material_id]
-    );
-
-    const pdfUrl = await getSignedReadUrl(material.material_key, 300);
+    if (req.user) {
+      await db.execute(
+        `INSERT INTO material_logs (user_id, material_id)
+         VALUES (?, ?)`,
+        [req.user.user_id, material.material_id]
+      );
+    }
     return res.json({
       success: true,
-      isLoggedIn: true,
-      hasAccess: true,
-      batch_id: material.batch_id,
-      pdfUrl
+      material: {
+        material_id: material.material_id,
+        material_name: material.material_name,
+        material_category: material.material_category,
+        created_at: material.created_at,
+        batch_id: material.batch_id
+      }
     });
   } catch (error) {
     console.error("Material Access Error:", error);

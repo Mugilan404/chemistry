@@ -52,11 +52,8 @@
 const params = new URLSearchParams(window.location.search);
 const batchId = params.get("batch_id");
 const container = document.getElementById("materials-list");
-const token = localStorage.getItem("token");
 
-if (!token) {
-  window.location.href = "student-login.html";
-} else if (!batchId) {
+if (!batchId) {
   container.innerHTML = "<p>❌ Invalid batch selected.</p>";
 } else {
   loadMaterials();
@@ -64,9 +61,7 @@ if (!token) {
 
 async function loadMaterials() {
   try {
-    const res = await fetch(`/api/materials/batch/${batchId}`, {
-      headers: { Authorization: "Bearer " + token }
-    });
+    const res = await fetch(`/api/materials/batch/${encodeURIComponent(batchId)}`);
     const data = await res.json();
 
     container.innerHTML = "";

@@ -108,7 +108,6 @@
 
 <!-- 🔹 PDF Section -->
 <section class="pdf-container">
-  <div id="access-message"></div>
   <div id="viewer-status" class="viewer-status" role="status" aria-live="polite">Loading PDF...</div>
   <div id="page-indicator" class="page-indicator" hidden></div>
   <div id="pdf-viewer"></div>
@@ -133,26 +132,16 @@ menuToggle.addEventListener("click", () => {
 /* =============================
    MATERIAL VIEW LOGIC
 ============================= */
-const token = localStorage.getItem("token");
 const params = new URLSearchParams(window.location.search);
 const materialId = params.get("material_id");
 
 const viewer = document.getElementById("pdf-viewer");
-const messageBox = document.getElementById("access-message");
 const statusMessage = document.getElementById("viewer-status");
 const pageIndicator = document.getElementById("page-indicator");
 
 if (!materialId) {
   statusMessage.textContent = "Invalid material.";
   throw new Error("Material ID missing");
-}
-if (!token) window.location.replace("student-login.html");
-
-function redirectToLogin() {
-  localStorage.removeItem("token");
-  localStorage.removeItem("loggedIn");
-  localStorage.removeItem("user");
-  window.location.replace("student-login.html");
 }
 /* =============================
    AUTH LINK TOGGLE
@@ -171,68 +160,17 @@ function redirectToLogin() {
     window.location.href = "student-login.html";
   }
 /* =============================
-   CHECK ACCESS & LOAD PDF
-============================= */
-async function checkAccess() {
-  try {
-    const res = await fetch(`/api/materials/access/${materialId}`, {
-      headers: token ? { Authorization: "Bearer " + token } : {}
-    });
-
-    const responseBody = await res.text();
-    let data = {};
-    try {
-      data = responseBody ? JSON.parse(responseBody) : {};
-    } catch {
-      data = { message: responseBody };
-    }
-
-    if (res.status === 401) {
-      console.error("Material access request failed", { status: res.status, body: responseBody });
-      redirectToLogin();
-      return;
-    }
-
-    if (res.status === 403) {
-      const warning = document.createElement("div");
-      warning.className = "warning";
-      warning.append("🔒 Successful batch access is required to view this material.");
-      const enrollLink = document.createElement("a");
-      enrollLink.href = `enroll.html?batch_id=${encodeURIComponent(data.batch_id)}`;
-      enrollLink.className = "enroll-btn";
-      enrollLink.textContent = "Enroll to Unlock Full Access";
-      warning.appendChild(enrollLink);
-      messageBox.appendChild(warning);
-      statusMessage.hidden = true;
-      return;
-    }
-    if (!res.ok || !data.success) {
-      console.error("Material access request failed", { status: res.status, body: responseBody });
-      statusMessage.textContent = data.message || "Unable to load material.";
-      return;
-    }
-
-    await loadPDF(data.pdfUrl);
-
-  } catch (err) {
-    console.error(err);
-    statusMessage.textContent = err.message || "Error loading PDF.";
-  }
-}
-
-/* =============================
    LOAD PDF USING PDF.js
 ============================= */
-async function loadPDF(pdfUrl) {
+async function loadPDF() {
   pdfjsLib.GlobalWorkerOptions.workerSrc =
     "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js?v=2";
 
-  const response = await fetch(pdfUrl, {
+  const response = await fetch(`/api/materials/file/${encodeURIComponent(materialId)}`, {
     cache: "no-store",
-    redirect: "error"
   });
 
-  if (response.status === 401 || response.status === 403 || !response.ok) {
+  if (!response.ok) {
     const responseBody = await response.text();
     console.error("PDF request failed", { status: response.status, body: responseBody });
 
@@ -241,9 +179,6 @@ async function loadPDF(pdfUrl) {
       message = JSON.parse(responseBody).message || message;
     } catch {
       if (responseBody) message = responseBody;
-    }
-    if (response.status === 401 || response.status === 403) {
-      message = "The secure PDF link expired or was rejected. Reload the page to request a fresh link.";
     }
     throw new Error(message);
   }
@@ -375,7 +310,12 @@ async function loadPDF(pdfUrl) {
   window.addEventListener("orientationchange", onResize);
 }
 
-if (token && materialId) checkAccess();
+if (materialId) {
+  loadPDF().catch((error) => {
+    console.error("PDF load failed", error);
+    statusMessage.textContent = error.message || "Error loading PDF.";
+  });
+}
 </script>
 
 </body>

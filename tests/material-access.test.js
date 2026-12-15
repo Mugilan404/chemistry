@@ -47,6 +47,52 @@ test("published batch materials are listed without login or payment access", asy
   }
 });
 
+test("material details are public and omit R2 keys and local paths", async () => {
+  const originalExecute = db.execute;
+  const calls = [];
+  db.execute = async (sql, values) => {
+    calls.push(sql);
+    if (sql.includes("FROM Materials m")) {
+      return [[{
+        material_id: 3,
+        material_name: "Open notes",
+        material_category: "Notes",
+        created_at: "2026-12-15 12:00:00",
+        material_key: "materials/private.pdf",
+        material_path: "/uploads/private.pdf",
+        batch_id: 12
+      }]];
+    }
+    if (sql.includes("INSERT INTO material_logs")) return [{ affectedRows: 1 }];
+    throw new Error(`Unexpected query: ${sql}`);
+  };
+
+  try {
+    const anonymousResponse = createResponse();
+    await materialController.checkMaterialAccess(
+      { params: { materialId: "3" } },
+      anonymousResponse
+    );
+    assert.equal(anonymousResponse.payload.material.material_name, "Open notes");
+    assert.equal("material_key" in anonymousResponse.payload.material, false);
+    assert.equal("material_path" in anonymousResponse.payload.material, false);
+    assert.equal("pdfUrl" in anonymousResponse.payload, false);
+    assert.equal(calls.length, 1);
+
+    calls.length = 0;
+    const signedInResponse = createResponse();
+    await materialController.checkMaterialAccess(
+      { params: { materialId: "3" }, user: { user_id: 7, role: "student" } },
+      signedInResponse
+    );
+    assert.equal(signedInResponse.payload.success, true);
+    assert.equal(calls.length, 2);
+    assert.match(calls[1], /INSERT INTO material_logs/);
+  } finally {
+    db.execute = originalExecute;
+  }
+});
+
 test("legacy local material files return a re-upload message", async () => {
   const originalExecute = db.execute;
   const response = createResponse();
