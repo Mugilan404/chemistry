@@ -1,7 +1,7 @@
 const { isR2Key } = require("../config/r2");
 
 function questionImageUrl(testId, key) {
-  if (!isR2Key(key) || !key.startsWith("images/")) return null;
+  if (!isR2Key(key) || !(key.startsWith("questions/") || key.startsWith("images/"))) return null;
   return `/api/questions/assets/${encodeURIComponent(testId)}?key=${encodeURIComponent(key)}`;
 }
 

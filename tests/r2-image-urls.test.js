@@ -31,12 +31,15 @@ test("only popup objects receive public R2 URLs", () => {
 
 test("question image responses expose protected API paths instead of R2 keys", () => {
   const [question] = addQuestionImageUrls([{
-    question_image: "images/question-1.png",
+    question_image: "questions/Chemistry_1/Test_1/question-1.png",
     option_a_image: "/uploads/questions/option-a.png",
     option_b_image: null
   }], 12);
 
-  assert.equal(question.question_image, "/api/questions/assets/12?key=images%2Fquestion-1.png");
+  assert.equal(
+    question.question_image,
+    "/api/questions/assets/12?key=questions%2FChemistry_1%2FTest_1%2Fquestion-1.png"
+  );
   assert.equal(question.option_a_image, null);
   assert.equal(question.option_b_image, null);
 });

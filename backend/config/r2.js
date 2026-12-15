@@ -8,7 +8,7 @@ const {
 } = require("@aws-sdk/client-s3");
 const { getSignedUrl: createSignedUrl } = require("@aws-sdk/s3-request-presigner");
 
-const allowedFolders = new Set(["materials", "images", "popups", "payments"]);
+const allowedFolders = new Set(["materials", "images", "questions", "popups", "payments"]);
 const allowedExtensions = {
   "application/pdf": [".pdf"],
   "image/jpeg": [".jpg", ".jpeg"],
@@ -57,6 +57,14 @@ function isR2Key(key) {
     allowedFolders.has(key.split("/")[0]);
 }
 
+function sanitizeFolderSegment(value) {
+  return String(value)
+    .normalize("NFKD")
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 100) || "unknown";
+}
+
 function getPublicUrl(key) {
   if (!isR2Key(key) || !key.startsWith("popups/")) return null;
   if (!process.env.R2_PUBLIC_BUCKET) {
@@ -78,7 +86,7 @@ function getPublicUrl(key) {
   return `${baseUrl.replace(/\/+$/, "")}/${key}`;
 }
 
-async function uploadFile(buffer, mimetype, folder, originalName) {
+async function uploadFile(buffer, mimetype, folder, originalName, subfolder = "") {
   if (!Buffer.isBuffer(buffer)) throw new TypeError("Upload content must be a Buffer");
   if (!allowedFolders.has(folder)) throw new Error("Unsupported R2 upload folder");
   const extensions = allowedExtensions[mimetype];
@@ -95,7 +103,10 @@ async function uploadFile(buffer, mimetype, folder, originalName) {
     .replace(/[^a-zA-Z0-9_-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 80) || "file";
-  const key = `${folder}/${Date.now()}-${crypto.randomUUID()}-${safeName}${originalExtension}`;
+  const nestedFolder = String(subfolder).split(/[\\/]+/).filter(Boolean)
+    .map(sanitizeFolderSegment).join("/");
+  const prefix = [folder, nestedFolder].filter(Boolean).join("/");
+  const key = `${prefix}/${Date.now()}-${crypto.randomUUID()}-${safeName}${originalExtension}`;
   const url = getPublicUrl(key);
   const { client: s3, bucket, publicBucket } = getR2Config();
   const uploadBucket = folder === "popups" ? publicBucket : bucket;

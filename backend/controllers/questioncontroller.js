@@ -8,6 +8,22 @@ const { getR2Config, isR2Key, uploadFile, deleteFile } = require("../config/r2")
 const optionLabels = ["A", "B", "C", "D"];
 const allowedImageTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 
+function safeFolderPart(value) {
+  const safe = String(value)
+    .replace(/\s+/g, "_")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
+  return safe === "." || safe === ".." ? `_${safe.replace(/\./g, "")}` : safe;
+}
+
+function isQuestionImageKey(key) {
+  return isR2Key(key) && /^(questions|images)\//.test(key);
+}
+
+function isQuestionImageMigrationMissing(error) {
+  return error.code === "ER_NO_SUCH_TABLE" &&
+    (error.message || "").includes("question_image_objects");
+}
+
 function validateImageReference(value) {
   if (!value) return null;
   const filename = String(value).trim();
@@ -87,10 +103,10 @@ async function resolveImageReferences(connection, testId, questions) {
     "SELECT original_name, object_key FROM question_image_objects WHERE test_id = ?",
     [testId]
   );
-  const keysByName = new Map(images.map((image) => [image.original_name, image.object_key]));
+  const keysByName = new Map(images.map((image) => [image.original_name.toLowerCase(), image.object_key]));
   const resolve = (filename) => {
-    const key = keysByName.get(filename);
-    if (!isR2Key(key) || !key.startsWith("images/")) {
+    const key = keysByName.get(filename.toLowerCase());
+    if (!isQuestionImageKey(key)) {
       throw new Error(`Question image ${filename} has not been uploaded for this test`);
     }
     return key;
@@ -118,7 +134,7 @@ async function resolveEditedImage(testId, value) {
     );
     objectKey = images[0]?.object_key;
   }
-  if (!isR2Key(objectKey) || !objectKey.startsWith("images/")) {
+  if (!isQuestionImageKey(objectKey)) {
     throw new Error("Question image has not been uploaded for this test");
   }
   const [images] = await db.execute(
@@ -135,6 +151,7 @@ exports.uploadQuestionsCSV = async (req, res) => {
   }
 
   const connection = await db.getConnection();
+  let transactionStarted = false;
   try {
     const [tests] = await connection.execute(
       "SELECT test_id FROM tests WHERE test_id = ?",
@@ -197,6 +214,7 @@ exports.uploadQuestionsCSV = async (req, res) => {
 
     await resolveImageReferences(connection, req.params.test_id, prepared);
     await connection.beginTransaction();
+    transactionStarted = true;
     for (const question of prepared) {
       const [result] = await connection.execute(
         `INSERT INTO questions
@@ -220,9 +238,16 @@ exports.uploadQuestionsCSV = async (req, res) => {
       [prepared.length, req.params.test_id]
     );
     await connection.commit();
+    transactionStarted = false;
     res.status(201).json({ success: true, message: "Questions uploaded successfully" });
   } catch (error) {
-    await connection.rollback();
+    if (transactionStarted) await connection.rollback();
+    if (isQuestionImageMigrationMissing(error)) {
+      return res.status(503).json({
+        success: false,
+        message: "Question image storage migration is missing. Apply 20261215_r2_question_images.sql."
+      });
+    }
     if (
       error.message.startsWith("Each row") ||
       error.message.startsWith("Invalid option") ||
@@ -285,7 +310,9 @@ exports.uploadQuestionImages = async (req, res) => {
     }
 
     const [tests] = await db.execute(
-      "SELECT test_id FROM tests WHERE test_id = ? AND batch_id = ?",
+      `SELECT t.test_id, t.test_name, b.batch_name
+       FROM tests t JOIN batch b ON b.batch_id = t.batch_id
+       WHERE t.test_id = ? AND t.batch_id = ?`,
       [test_id, batch_id]
     );
     if (!tests.length) return res.status(404).json({ success: false, message: "Batch or test not found" });
@@ -308,39 +335,49 @@ exports.uploadQuestionImages = async (req, res) => {
     }
     const placeholders = filenames.map(() => "?").join(", ");
     const [existingImages] = await db.execute(
-      `SELECT original_name FROM question_image_objects
+      `SELECT original_name, object_key FROM question_image_objects
        WHERE test_id = ? AND original_name IN (${placeholders})`,
       [test_id, ...filenames]
     );
-    if (existingImages.length) {
-      return res.status(409).json({
-        success: false,
-        message: `Image ${existingImages[0].original_name} already exists for this test`
-      });
-    }
-
+    const existingByName = new Map(existingImages.map((image) => [
+      image.original_name.toLowerCase(), image.object_key
+    ]));
     const uploadedImages = [];
+    const newImages = [];
+    const folderPath = `${safeFolderPart(tests[0].batch_name)}/${safeFolderPart(tests[0].test_name)}`;
     for (const { file, filename } of files) {
-      const uploaded = await uploadFile(file.buffer, file.mimetype, "images", filename);
+      const existingKey = existingByName.get(filename.toLowerCase());
+      if (existingKey) {
+        if (!isQuestionImageKey(existingKey)) {
+          throw new Error(`Existing question image mapping is invalid for ${filename}`);
+        }
+        uploadedImages.push({ original_name: filename, object_key: existingKey });
+        continue;
+      }
+      const uploaded = await uploadFile(file.buffer, file.mimetype, "questions", filename, folderPath);
       uploadedKeys.push(uploaded.key);
-      uploadedImages.push({ original_name: filename, object_key: uploaded.key });
+      const image = { original_name: filename, object_key: uploaded.key };
+      uploadedImages.push(image);
+      newImages.push(image);
     }
 
-    const connection = await db.getConnection();
-    try {
-      await connection.beginTransaction();
-      for (const image of uploadedImages) {
-        await connection.execute(
-          "INSERT INTO question_image_objects (test_id, original_name, object_key) VALUES (?, ?, ?)",
-          [test_id, image.original_name, image.object_key]
-        );
+    if (newImages.length) {
+      const connection = await db.getConnection();
+      try {
+        await connection.beginTransaction();
+        for (const image of newImages) {
+          await connection.execute(
+            "INSERT INTO question_image_objects (test_id, original_name, object_key) VALUES (?, ?, ?)",
+            [test_id, image.original_name, image.object_key]
+          );
+        }
+        await connection.commit();
+      } catch (error) {
+        await connection.rollback();
+        throw error;
+      } finally {
+        connection.release();
       }
-      await connection.commit();
-    } catch (error) {
-      await connection.rollback();
-      throw error;
-    } finally {
-      connection.release();
     }
 
     return res.json({
@@ -359,6 +396,12 @@ exports.uploadQuestionImages = async (req, res) => {
       } catch (cleanupError) {
         console.error("Question image cleanup error:", cleanupError);
       }
+    }
+    if (isQuestionImageMigrationMissing(error)) {
+      return res.status(503).json({
+        success: false,
+        message: "Question image storage migration is missing. Apply 20261215_r2_question_images.sql."
+      });
     }
     if (error.message.startsWith("Image filenames")) {
       return res.status(400).json({ success: false, message: error.message });
@@ -434,7 +477,7 @@ exports.getQuestionAssetByKey = async (req, res) => {
   const { testId } = req.params;
   const objectKey = req.query.key;
   if (!/^\d+$/.test(testId) || typeof objectKey !== "string" ||
-      !isR2Key(objectKey) || !objectKey.startsWith("images/") ||
+      !isQuestionImageKey(objectKey) ||
       ![".jpg", ".jpeg", ".png", ".webp"].includes(path.extname(objectKey).toLowerCase())) {
     return res.status(400).json({ success: false, message: "Invalid asset request" });
   }

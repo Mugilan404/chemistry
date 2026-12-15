@@ -76,7 +76,7 @@ function localFileFor(value, fileIndex) {
   return null;
 }
 
-async function uploadLocalFile(filePath, folder) {
+async function uploadLocalFile(filePath, folder, subfolder = "") {
   const extension = path.extname(filePath).toLowerCase();
   const mimetype = mimeTypes[extension];
   if (!mimetype || (folder === "materials" && mimetype !== "application/pdf") ||
@@ -84,9 +84,10 @@ async function uploadLocalFile(filePath, folder) {
     log("skip unsupported file", filePath);
     return null;
   }
-  if (!applyChanges) return `DRY_RUN:${folder}/${path.basename(filePath)}`;
+  const prefix = [folder, subfolder].filter(Boolean).join("/");
+  if (!applyChanges) return `DRY_RUN:${prefix}/${path.basename(filePath)}`;
   const buffer = await fs.promises.readFile(filePath);
-  const uploaded = await uploadFile(buffer, mimetype, folder, path.basename(filePath));
+  const uploaded = await uploadFile(buffer, mimetype, folder, path.basename(filePath), subfolder);
   return uploaded.key;
 }
 
@@ -256,7 +257,8 @@ async function migrateQuestionImages(files) {
         [test.test_id, filename]
       );
       if (existing.length && isR2Key(existing[0].object_key)) continue;
-      const key = await uploadLocalFile(reference.filePath, "images");
+      const folderPath = `${safeFolderPart(test.batch_name)}/${safeFolderPart(test.test_name)}`;
+      const key = await uploadLocalFile(reference.filePath, "questions", folderPath);
       if (!key) continue;
       if (applyChanges) {
         const connection = await db.getConnection();

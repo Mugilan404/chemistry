@@ -990,6 +990,8 @@ function AdminForm({ kind }) {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [busy, setBusy] = useState(false);
+  const [createdTestId, setCreatedTestId] = useState("");
+  const [uploadedImageNames, setUploadedImageNames] = useState([]);
   const titles = {
     batch: "Create batch", class: "Create online class", material: "Upload study material",
     test: "Create online test", notification: "Create notification", popup: "Create popup announcement",
@@ -1000,6 +1002,7 @@ function AdminForm({ kind }) {
     event.preventDefault(); setError(""); setSuccess(""); setBusy(true);
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
+    let activeTestId = kind === "test" ? createdTestId : "";
     try {
       let data;
       if (kind === "batch") {
@@ -1031,16 +1034,63 @@ function AdminForm({ kind }) {
         if (questions.length !== Number(form.get("total_questions"))) {
           throw new Error("The question count must match the number of CSV rows.");
         }
+        const imageFields = [
+          "question_image",
+          "option_a_image", "option_b_image", "option_c_image", "option_d_image"
+        ];
+        const imageReferences = [...new Set(questions.flatMap((question) =>
+          imageFields.map((field) => String(question[field] || "").trim()).filter(Boolean)
+        ))];
+        const invalidImageReferences = imageReferences.filter((name) =>
+          /[\\/]/.test(name) || !/\.(jpe?g|png|webp)$/i.test(name)
+        );
+        if (invalidImageReferences.length) {
+          throw new Error(`Use image filenames only in the CSV: ${invalidImageReferences.join(", ")}`);
+        }
+        const imageFiles = form.getAll("question_images").filter((file) =>
+          file instanceof File && file.size > 0
+        );
+        if (imageFiles.some((file) => file.size > 2 * 1024 * 1024)) {
+          throw new Error("Each question image must not exceed 2 MB.");
+        }
+        const uploadedNames = new Set(uploadedImageNames.map((name) => name.toLowerCase()));
+        const availableNames = new Set([
+          ...uploadedNames,
+          ...imageFiles.map((file) => file.name.toLowerCase())
+        ]);
+        const missingImages = imageReferences.filter((name) => !availableNames.has(name.toLowerCase()));
+        if (missingImages.length) {
+          throw new Error(`Select the image files referenced by the CSV: ${missingImages.join(", ")}`);
+        }
+        const selectedNames = imageFiles.map((file) => file.name.toLowerCase());
+        if (new Set(selectedNames).size !== selectedNames.length) {
+          throw new Error("Question image filenames must be unique.");
+        }
         questions.forEach((question, index) => {
           if (!["A", "B", "C", "D"].includes(String(question.correct_answer || "").toUpperCase())) {
             throw new Error(`CSV row ${index + 2} needs a correct_answer from A to D.`);
           }
         });
-        const created = await api("/api/tests", { method: "POST", body: {
-          batch_id: form.get("batch_id"), test_name: form.get("test_name"), test_category: form.get("test_category"),
-          test_time: form.get("test_time"), total_questions: form.get("total_questions")
-        } });
-        data = await api(`/api/questions/upload/${created.test_id}`, { method: "POST", body: { questions } });
+        if (!activeTestId) {
+          const created = await api("/api/tests", { method: "POST", body: {
+            batch_id: form.get("batch_id"), test_name: form.get("test_name"), test_category: form.get("test_category"),
+            test_time: form.get("test_time"), total_questions: form.get("total_questions")
+          } });
+          activeTestId = String(created.test_id);
+          setCreatedTestId(activeTestId);
+        }
+        const pendingImages = imageFiles.filter((file) => !uploadedNames.has(file.name.toLowerCase()));
+        for (let index = 0; index < pendingImages.length; index += 5) {
+          const imageForm = new FormData();
+          imageForm.append("batch_id", form.get("batch_id"));
+          imageForm.append("test_id", activeTestId);
+          const chunk = pendingImages.slice(index, index + 5);
+          chunk.forEach((file) => imageForm.append("images", file));
+          await api("/api/questions/upload-images", { method: "POST", body: imageForm });
+          chunk.forEach((file) => uploadedNames.add(file.name.toLowerCase()));
+          setUploadedImageNames([...uploadedNames]);
+        }
+        data = await api(`/api/questions/upload/${activeTestId}`, { method: "POST", body: { questions } });
       } else if (kind === "notification") {
         data = await api("/api/notifications", { method: "POST", body: { description: form.get("description"), url: form.get("url") } });
       } else if (kind === "popup") {
@@ -1050,7 +1100,16 @@ function AdminForm({ kind }) {
       }
       setSuccess(data?.message || "Completed successfully.");
       formElement.reset();
-    } catch (requestError) { setError(messageFrom(requestError)); }
+      if (kind === "test") {
+        setCreatedTestId("");
+        setUploadedImageNames([]);
+      }
+    } catch (requestError) {
+      const message = messageFrom(requestError);
+      setError(activeTestId
+        ? `Test ${activeTestId} was created. ${message} Retry this form to continue with the same test.`
+        : message);
+    }
     finally { setBusy(false); }
   }
   const batchSelect = <label className="field">Batch<select name="batch_id" required defaultValue="" onChange={kind === "images" ? (event) => setSelectedBatch(event.target.value) : undefined}>
@@ -1076,12 +1135,17 @@ function AdminForm({ kind }) {
       {kind === "material" && <>{batchSelect}<Field label="Material name" name="material_name" maxLength="255" />
         <label className="field">Category<select name="material_category" required><option value="Notes">Notes</option><option value="Question Bank">Question Bank</option><option value="Reference">Reference</option></select></label>
         <Field label="PDF file (max 10 MB)" name="file" type="file" accept=".pdf,application/pdf" /></>}
-      {kind === "test" && <>{batchSelect}<Field label="Test name (max 30 chars)" name="test_name" maxLength="30" /><Field label="Category (max 30 chars)" name="test_category" maxLength="30" /><Field label="Duration in minutes" name="test_time" type="number" min="1" max="600" /><Field label="Question count" name="total_questions" type="number" min="1" max="1000" /><Field label="Question CSV (max 5 MB)" name="questions_csv" type="file" accept=".csv,text/csv" /></>}
+      {kind === "test" && <>{batchSelect}
+        {createdTestId && <p className="muted">Continuing test {createdTestId}; retrying will not create a duplicate test.</p>}
+        <Field label="Test name (max 30 chars)" name="test_name" maxLength="30" /><Field label="Category (max 30 chars)" name="test_category" maxLength="30" /><Field label="Duration in minutes" name="test_time" type="number" min="1" max="600" /><Field label="Question count" name="total_questions" type="number" min="1" max="1000" /><Field label="Question CSV (max 5 MB)" name="questions_csv" type="file" accept=".csv,text/csv" />
+        <Field label="Question images referenced by the CSV (JPEG, PNG, WebP; max 2 MB each)" name="question_images" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple required={false} />
+        <p className="muted">Select every file named in the CSV's question_image and option_*_image columns. Filenames are matched without regard to letter case.</p>
+      </>}
       {kind === "notification" && <><Field label="Description" name="description" type="textarea" maxLength="1000" /><Field label="URL (optional)" name="url" type="url" required={false} maxLength="500" /></>}
       {kind === "popup" && <><Field label="Redirect URL (optional)" name="redirect_url" type="url" required={false} maxLength="500" /><Field label="Popup image" name="image" type="file" accept="image/jpeg,image/png,image/webp" /></>}
       {kind === "images" && <>{batchSelect}
         <label className="field">Test<select name="test_id" required defaultValue=""><option value="" disabled>Select a test</option>{imageTests.map((test) => <option key={test.test_id} value={test.test_id}>{test.test_name}</option>)}</select></label>
-        <Field label="Images (max 5, 2 MB each)" name="images" type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple />
+        <Field label="Images (max 5 per request, 2 MB each)" name="images" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple />
       </>}
       <button disabled={busy}>{busy ? "Saving…" : "Submit"}</button>
     </form>
